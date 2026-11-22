@@ -87,6 +87,14 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-11-22:** Completed **Module 2D: Checkout Engine Polish & Sequential Receipts**:
+  - Implemented tenant-specific formatted sequential receipt numbering: `[STORE_PREFIX]-[YEAR]-[00001]` (e.g. `BOLE-2026-00042`).
+  - Added pre-checkout stock validation with informative error messages.
+  - Implemented cashier discount ceiling guard: rejects transactions exceeding 35% total discount without Store Admin authorization.
+  - Built atomic `voidOrder` endpoint (`POST /api/orders/:id/void`) returning sold items back to store inventory and logging an immutable `RETURN` stock movement.
+  - Added multi-filter paginated `getOrders` (date range `from`/`to`, `status`, `cashierId`, `paymentMethod`, and search).
+  - Updated `ReceiptsPage` with status badges, status filtering, and Store Admin Void Order modal with reason logging.
+  - Updated `ThermalReceiptModal` with `*** VOIDED / CANCELLED ***` watermark on cancelled receipts.
 * **2026-11-22:** Completed **Module 3B: Cart Improvements & Resilience**:
   - Implemented `localStorage` cart persistence and rehydration so active transactions survive accidental tab close or page reloads.
   - Built Retail Park/Hold Sale & Recall system (`HeldCartsModal`) allowing cashiers to park pending customer carts and recall them with 1 click.

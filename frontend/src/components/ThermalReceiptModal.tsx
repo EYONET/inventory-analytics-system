@@ -55,6 +55,11 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           >
             {/* Header */}
             <div className="text-center pb-2 border-b border-dashed border-gray-400">
+              {order.status === 'VOID' && (
+                <div className="mb-2 py-1 px-2 bg-red-50 border border-red-600 text-red-600 text-center font-black text-xs uppercase tracking-widest">
+                  *** VOIDED / CANCELLED ***
+                </div>
+              )}
               <h2 className="font-bold text-sm uppercase tracking-wide">
                 {order.store?.name || 'RETAIL STORE'}
               </h2>

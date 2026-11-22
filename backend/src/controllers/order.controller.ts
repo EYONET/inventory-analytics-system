@@ -2,7 +2,7 @@ import { Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { AppError, NotFoundError } from '../utils/AppError';
-import { CheckoutInput } from '../schemas';
+import { CheckoutInput, VoidOrderInput } from '../schemas';
 
 export const checkout = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -28,7 +28,7 @@ export const checkout = async (req: AuthenticatedRequest, res: Response, next: N
 
     const productMap = new Map(products.map((p) => [p.id, p]));
 
-    // 2. Check stock availability for each item
+    // 2. Pre-checkout stock availability check
     for (const item of data.items) {
       const prod = productMap.get(item.productId)!;
       if (prod.currentStock < item.quantity) {
@@ -40,7 +40,28 @@ export const checkout = async (req: AuthenticatedRequest, res: Response, next: N
       }
     }
 
-    // 3. Calculate totals and snapshot COGS
+    // 3. Discount ceiling enforcement (Max 35% for cashiers without manager override)
+    let originalSubtotal = 0;
+    let totalLineDiscounts = 0;
+    for (const item of data.items) {
+      const prod = productMap.get(item.productId)!;
+      originalSubtotal += prod.sellingPrice * item.quantity;
+      totalLineDiscounts += item.lineDiscount;
+    }
+
+    const totalDiscounts = totalLineDiscounts + data.discountAmount;
+    if (originalSubtotal > 0 && req.user?.role === 'CASHIER') {
+      const discountPercentage = (totalDiscounts / originalSubtotal) * 100;
+      if (discountPercentage > 35) {
+        throw new AppError(
+          `Total discount (${discountPercentage.toFixed(1)}%) exceeds the maximum cashier limit of 35%. Manager authorization required.`,
+          400,
+          'EXCESSIVE_DISCOUNT',
+        );
+      }
+    }
+
+    // 4. Calculate final lines and totals
     let calculatedSubtotal = 0;
     const saleItemsData = data.items.map((item) => {
       const prod = productMap.get(item.productId)!;
@@ -52,7 +73,7 @@ export const checkout = async (req: AuthenticatedRequest, res: Response, next: N
         productName: prod.name,
         quantity: item.quantity,
         unitPrice: prod.sellingPrice,
-        unitCost: prod.currentCostPrice, // ← HISTORICAL COGS SNAPSHOT
+        unitCost: prod.currentCostPrice, // SNAPSHOT HISTORICAL COGS
         lineDiscount: item.lineDiscount,
         lineTotal,
       };
@@ -63,19 +84,45 @@ export const checkout = async (req: AuthenticatedRequest, res: Response, next: N
 
     if (Math.abs(totalPaid - grandTotal) > 0.05) {
       throw new AppError(
-        `Payment amount (${totalPaid.toFixed(2)} ETB) does not match order total (${grandTotal.toFixed(2)} ETB)`,
+        `Payment amount (${totalPaid.toFixed(2)} ETB) does not match order grand total (${grandTotal.toFixed(2)} ETB)`,
         400,
         'PAYMENT_MISMATCH',
       );
     }
 
-    // 4. Generate sequential receipt number
-    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-    const receiptNumber = `RCP-${dateStr}-${randomSuffix}`;
-
     // 5. ATOMIC PRISMA TRANSACTION
     const result = await prisma.$transaction(async (tx) => {
+      // Store-specific formatted sequential receipt number (e.g. BOLE-2026-00042)
+      const store = await tx.store.findUnique({
+        where: { id: storeId },
+        select: { name: true },
+      });
+
+      const rawPrefix = (store?.name || 'STORE')
+        .replace(/[^A-Za-z0-9]/g, '')
+        .slice(0, 4)
+        .toUpperCase();
+      const storePrefix = rawPrefix.length >= 2 ? rawPrefix : 'STR';
+
+      const currentYear = new Date().getFullYear();
+      const yearStart = new Date(currentYear, 0, 1);
+      const ordersCountThisYear = await tx.salesOrder.count({
+        where: { storeId, createdAt: { gte: yearStart } },
+      });
+
+      const sequence = String(ordersCountThisYear + 1).padStart(5, '0');
+      let receiptNumber = `${storePrefix}-${currentYear}-${sequence}`;
+
+      // In the rare event of sequence collision under concurrent writes, append random salt
+      const existing = await tx.salesOrder.findFirst({
+        where: { storeId, receiptNumber },
+        select: { id: true },
+      });
+      if (existing) {
+        receiptNumber = `${storePrefix}-${currentYear}-${sequence}-${Math.floor(10 + Math.random() * 90)}`;
+      }
+
+      // Create Sales Order
       const order = await tx.salesOrder.create({
         data: {
           storeId,
@@ -89,10 +136,12 @@ export const checkout = async (req: AuthenticatedRequest, res: Response, next: N
         },
       });
 
+      // Create Line Items
       await tx.saleItem.createMany({
         data: saleItemsData.map((item) => ({ ...item, orderId: order.id })),
       });
 
+      // Create Payments
       await tx.payment.createMany({
         data: data.payments.map((p) => ({
           orderId: order.id,
@@ -104,7 +153,7 @@ export const checkout = async (req: AuthenticatedRequest, res: Response, next: N
         })),
       });
 
-      // Immutable stock ledger deductions
+      // Deduct inventory & create immutable StockMovement ledger entries
       for (const item of data.items) {
         const prod = productMap.get(item.productId)!;
         await tx.stockMovement.create({
@@ -118,6 +167,7 @@ export const checkout = async (req: AuthenticatedRequest, res: Response, next: N
             notes: `Sold on Receipt #${receiptNumber}`,
           },
         });
+
         await tx.product.update({
           where: { id: item.productId },
           data: { currentStock: { decrement: item.quantity } },
@@ -127,7 +177,7 @@ export const checkout = async (req: AuthenticatedRequest, res: Response, next: N
       return order;
     });
 
-    // 6. Return full receipt
+    // 6. Return populated receipt to POS client
     const fullReceipt = await prisma.salesOrder.findUnique({
       where: { id: result.id },
       include: {
@@ -149,34 +199,93 @@ export const getOrders = async (req: AuthenticatedRequest, res: Response, next: 
     const storeId = req.storeId;
     if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    const { receipt, limit = '50', page = '1' } = req.query;
+    const {
+      receipt,
+      search,
+      cashierId,
+      status,
+      paymentMethod,
+      from,
+      to,
+      limit = '50',
+      page = '1',
+    } = req.query;
+
     const take = Math.min(parseInt(limit as string, 10), 200);
     const skip = (parseInt(page as string, 10) - 1) * take;
 
     const where: any = { storeId };
-    if (receipt && typeof receipt === 'string') {
-      where.receiptNumber = { contains: receipt, mode: 'insensitive' };
+
+    // Status filter
+    if (status && typeof status === 'string' && status !== 'ALL') {
+      where.status = status;
     }
 
-    const [orders, total] = await prisma.$transaction([
+    // Cashier filter
+    if (cashierId && typeof cashierId === 'string') {
+      where.cashierId = cashierId;
+    }
+
+    // Search query (receipt number or customer notes)
+    const searchTerm = (search || receipt) as string | undefined;
+    if (searchTerm && typeof searchTerm === 'string') {
+      where.OR = [
+        { receiptNumber: { contains: searchTerm, mode: 'insensitive' } },
+        { notes: { contains: searchTerm, mode: 'insensitive' } },
+      ];
+    }
+
+    // Date range filter
+    if (from || to) {
+      where.createdAt = {};
+      if (from && typeof from === 'string') {
+        where.createdAt.gte = new Date(from);
+      }
+      if (to && typeof to === 'string') {
+        const toDate = new Date(to);
+        toDate.setHours(23, 59, 59, 999);
+        where.createdAt.lte = toDate;
+      }
+    }
+
+    // Payment method filter
+    if (paymentMethod && typeof paymentMethod === 'string' && paymentMethod !== 'ALL') {
+      where.payments = {
+        some: {
+          paymentMethod: paymentMethod as any,
+        },
+      };
+    }
+
+    const [orders, total, grossAggregate] = await prisma.$transaction([
       prisma.salesOrder.findMany({
         where,
         orderBy: { createdAt: 'desc' },
         take,
         skip,
         include: {
-          cashier: { select: { name: true } },
+          cashier: { select: { name: true, email: true } },
           items: true,
           payments: true,
         },
       }),
       prisma.salesOrder.count({ where }),
+      prisma.salesOrder.aggregate({
+        where,
+        _sum: { grandTotal: true },
+      }),
     ]);
 
     res.json({
       success: true,
       data: orders,
-      meta: { total, page: parseInt(page as string, 10), limit: take, pages: Math.ceil(total / take) },
+      meta: {
+        total,
+        page: parseInt(page as string, 10),
+        limit: take,
+        pages: Math.ceil(total / take) || 1,
+        totalGrossRevenue: grossAggregate._sum.grandTotal || 0,
+      },
     });
   } catch (err) {
     next(err);
@@ -191,7 +300,10 @@ export const getOrderReceipt = async (req: AuthenticatedRequest, res: Response, 
     const id = req.params.id as string;
 
     const order = await prisma.salesOrder.findFirst({
-      where: { id, storeId },
+      where: {
+        id,
+        storeId,
+      },
       include: {
         cashier: { select: { name: true, email: true } },
         items: true,
@@ -200,9 +312,80 @@ export const getOrderReceipt = async (req: AuthenticatedRequest, res: Response, 
       },
     });
 
-    if (!order) throw NotFoundError('Receipt');
+    if (!order) throw NotFoundError('Sales Order');
 
     res.json({ success: true, data: order });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const voidOrder = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const storeId = req.storeId;
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
+
+    const id = req.params.id as string;
+    const { reason } = req.body as VoidOrderInput;
+
+    const order = await prisma.salesOrder.findFirst({
+      where: { id, storeId },
+      include: { items: true },
+    });
+
+    if (!order) throw NotFoundError('Sales Order');
+
+    if (order.status === 'VOID') {
+      throw new AppError('This order has already been voided', 400, 'ALREADY_VOIDED');
+    }
+
+    const voidedOrder = await prisma.$transaction(async (tx) => {
+      // 1. Mark order as VOID
+      const updated = await tx.salesOrder.update({
+        where: { id },
+        data: {
+          status: 'VOID',
+          notes: order.notes
+            ? `${order.notes} | VOIDED: ${reason} (by ${req.user?.name || 'Staff'})`
+            : `VOIDED: ${reason} (by ${req.user?.name || 'Staff'})`,
+        },
+        include: {
+          cashier: { select: { name: true, email: true } },
+          items: true,
+          payments: true,
+        },
+      });
+
+      // 2. Return inventory back to stock & log stock movements
+      for (const item of order.items) {
+        await tx.product.update({
+          where: { id: item.productId },
+          data: {
+            currentStock: { increment: item.quantity },
+          },
+        });
+
+        await tx.stockMovement.create({
+          data: {
+            storeId,
+            productId: item.productId,
+            movementType: 'RETURN',
+            quantityDelta: item.quantity,
+            unitCostAtTime: item.unitCost,
+            referenceId: order.id,
+            notes: `Restored from voided Order #${order.receiptNumber}: ${reason}`,
+          },
+        });
+      }
+
+      return updated;
+    });
+
+    res.json({
+      success: true,
+      message: `Order #${order.receiptNumber} successfully voided and inventory restored.`,
+      data: voidedOrder,
+    });
   } catch (err) {
     next(err);
   }

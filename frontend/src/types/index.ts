@@ -64,6 +64,7 @@ export interface SalesOrder {
   discountAmount: number;
   taxAmount: number;
   grandTotal: number;
+  status: 'COMPLETED' | 'VOID' | 'REFUNDED';
   notes?: string;
   createdAt: string;
   items: Array<{

@@ -99,15 +99,38 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  getOrders: (params?: { receipt?: string; limit?: number }) => {
+  getOrders: (params?: {
+    receipt?: string;
+    search?: string;
+    status?: string;
+    cashierId?: string;
+    paymentMethod?: string;
+    from?: string;
+    to?: string;
+    limit?: number;
+    page?: number;
+  }) => {
     const query = new URLSearchParams();
     if (params?.receipt) query.append('receipt', params.receipt);
+    if (params?.search) query.append('search', params.search);
+    if (params?.status) query.append('status', params.status);
+    if (params?.cashierId) query.append('cashierId', params.cashierId);
+    if (params?.paymentMethod) query.append('paymentMethod', params.paymentMethod);
+    if (params?.from) query.append('from', params.from);
+    if (params?.to) query.append('to', params.to);
     if (params?.limit) query.append('limit', String(params.limit));
+    if (params?.page) query.append('page', String(params.page));
     return request<any[]>(`/orders?${query.toString()}`);
   },
 
   getOrderReceipt: (id: string) =>
     request<any>(`/orders/${id}/receipt`),
+
+  voidOrder: (id: string, reason: string, managerPin?: string) =>
+    request<any>(`/orders/${id}/void`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, managerPin }),
+    }),
 
   // Analytics (Store Admin)
   getDashboardKPIs: () => request<any>('/analytics/dashboard'),

@@ -110,6 +110,11 @@ export const checkoutSchema = z.object({
   notes: z.string().max(500).optional(),
 });
 
+export const voidOrderSchema = z.object({
+  reason: z.string().min(3, 'A reason for voiding this order is required').max(300),
+  managerPin: z.string().optional(),
+});
+
 // ─── Staff ───────────────────────────────────────────────────────────────────
 
 export const createStaffSchema = z.object({
@@ -167,6 +172,7 @@ export type CreateProductInput = z.infer<typeof createProductSchema>;
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type AdjustStockInput = z.infer<typeof adjustStockSchema>;
 export type CheckoutInput = z.infer<typeof checkoutSchema>;
+export type VoidOrderInput = z.infer<typeof voidOrderSchema>;
 export type CreateStaffInput = z.infer<typeof createStaffSchema>;
 export type UpdateStaffInput = z.infer<typeof updateStaffSchema>;
 export type ActivateTenantInput = z.infer<typeof activateTenantSchema>;
