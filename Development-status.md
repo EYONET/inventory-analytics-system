@@ -87,4 +87,11 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-11-22:** Completed **Module 2A: Input Validation & Error Handling**:
+  - Implemented centralized `AppError` class with standard status codes and operational flags.
+  - Implemented reusable `validate` & `validateQuery` middleware using Zod schemas for all request payloads.
+  - Added centralized `errorHandler` mapping AppErrors, Zod validation errors, and Prisma constraint violations (`P2002`, `P2025`, `P2003`) into consistent responses.
+  - Created rate limiting via `express-rate-limit`: strict brute-force prevention on auth endpoints (10/15min) and store registration (5/hr), plus 300 req/min general traffic limiter.
+  - Added `changePassword` endpoint and updated all controllers (Auth, Products, Orders, Staff, Analytics, SuperAdmin) to use centralized error propagation.
+  - Updated frontend `api.ts` error handling to cleanly parse structured error payloads.
 * **2026-11-12:** Successfully pushed all Prisma models to Supabase PostgreSQL and seeded realistic demo stores. Full application builds cleanly and is ready for use.

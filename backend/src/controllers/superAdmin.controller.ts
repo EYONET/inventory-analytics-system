@@ -1,14 +1,10 @@
-import { Response } from 'express';
-import { z } from 'zod';
+import { Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import { AuthenticatedRequest } from '../middleware/auth';
+import { AppError, NotFoundError } from '../utils/AppError';
+import { ActivateTenantInput } from '../schemas';
 
-const activateTenantSchema = z.object({
-  days: z.number().int().positive().default(30),
-  notes: z.string().optional(),
-});
-
-export const getPlatformStats = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getPlatformStats = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const totalStores = await prisma.store.count();
     const activeStores = await prisma.store.count({ where: { status: 'ACTIVE' } });
@@ -42,12 +38,12 @@ export const getPlatformStats = async (req: AuthenticatedRequest, res: Response)
         subscriptionRevenueETB: subRevenue._sum.amount || 0,
       },
     });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching platform stats' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const getAllTenants = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getAllTenants = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { search, status } = req.query;
 
@@ -58,9 +54,9 @@ export const getAllTenants = async (req: AuthenticatedRequest, res: Response): P
 
     if (search && typeof search === 'string') {
       where.OR = [
-        { name: { contains: search } },
-        { slug: { contains: search } },
-        { phone: { contains: search } },
+        { name: { contains: search, mode: 'insensitive' } },
+        { slug: { contains: search, mode: 'insensitive' } },
+        { phone: { contains: search, mode: 'insensitive' } },
       ];
     }
 
@@ -79,24 +75,25 @@ export const getAllTenants = async (req: AuthenticatedRequest, res: Response): P
     });
 
     res.json({ success: true, data: stores });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching tenants' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const activateTenant = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const activateTenant = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const id = req.params.id as string;
-    const { days, notes } = activateTenantSchema.parse(req.body);
+    const { days, subscriptionMonths, notes, paymentReference, paymentMethod, amountPaid } =
+      req.body as ActivateTenantInput;
 
     const store = await prisma.store.findUnique({ where: { id } });
-    if (!store) {
-      res.status(404).json({ success: false, error: 'Store tenant not found' });
-      return;
-    }
+    if (!store) throw NotFoundError('Store tenant');
+
+    const durationDays = days || (subscriptionMonths ? subscriptionMonths * 30 : 30);
+    const feeAmount = amountPaid || (subscriptionMonths ? subscriptionMonths * 800.0 : 800.0);
 
     const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + days);
+    expiresAt.setDate(expiresAt.getDate() + durationDays);
 
     const updated = await prisma.$transaction(async (tx) => {
       const s = await tx.store.update({
@@ -111,13 +108,13 @@ export const activateTenant = async (req: AuthenticatedRequest, res: Response): 
       await tx.subscription.create({
         data: {
           storeId: id,
-          amount: 800.0, // Standard monthly fee in ETB
+          amount: feeAmount,
           billingCycle: 'MONTHLY',
-          paymentMethod: 'TELEBIRR',
+          paymentMethod: paymentMethod || 'TELEBIRR',
           status: 'APPROVED',
           periodStart: new Date(),
           periodEnd: expiresAt,
-          notes: notes || 'Subscription activated by Super Admin',
+          notes: notes || `Activated for ${durationDays} days. Ref: ${paymentReference || 'N/A'}`,
         },
       });
 
@@ -126,27 +123,20 @@ export const activateTenant = async (req: AuthenticatedRequest, res: Response): 
 
     res.json({
       success: true,
-      message: `Store "${store.name}" successfully activated for ${days} days.`,
+      message: `Store "${store.name}" successfully activated for ${durationDays} days.`,
       data: updated,
     });
-  } catch (err: any) {
-    if (err instanceof z.ZodError) {
-      res.status(400).json({ success: false, error: err.errors[0].message });
-      return;
-    }
-    res.status(500).json({ success: false, error: err.message || 'Error activating tenant' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const toggleTenantStatus = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const toggleTenantStatus = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const id = req.params.id as string;
     const store = await prisma.store.findUnique({ where: { id } });
 
-    if (!store) {
-      res.status(404).json({ success: false, error: 'Store not found' });
-      return;
-    }
+    if (!store) throw NotFoundError('Store');
 
     const newStatus = store.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
     const updated = await prisma.store.update({
@@ -159,7 +149,7 @@ export const toggleTenantStatus = async (req: AuthenticatedRequest, res: Respons
       message: `Store "${store.name}" status updated to ${newStatus}.`,
       data: updated,
     });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error updating status' });
+  } catch (err) {
+    next(err);
   }
 };

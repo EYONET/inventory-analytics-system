@@ -1,113 +1,81 @@
-import { Response } from 'express';
-import { z } from 'zod';
+import { Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import { AuthenticatedRequest } from '../middleware/auth';
+import { AppError, NotFoundError } from '../utils/AppError';
+import { CheckoutInput } from '../schemas';
 
-const checkoutItemSchema = z.object({
-  productId: z.string().uuid(),
-  quantity: z.number().int().positive(),
-  lineDiscount: z.number().nonnegative().default(0.0),
-});
-
-const paymentItemSchema = z.object({
-  paymentMethod: z.enum(['CASH', 'TELEBIRR', 'CBE_BIRR', 'MPESA', 'CARD', 'STORE_CREDIT']),
-  amount: z.number().positive(),
-  tendered: z.number().nonnegative().default(0.0),
-  changeGiven: z.number().nonnegative().default(0.0),
-  referenceCode: z.string().optional(),
-});
-
-const checkoutSchema = z.object({
-  items: z.array(checkoutItemSchema).min(1, 'Cart cannot be empty'),
-  discountAmount: z.number().nonnegative().default(0.0),
-  taxAmount: z.number().nonnegative().default(0.0),
-  payments: z.array(paymentItemSchema).min(1, 'At least one payment method is required'),
-  notes: z.string().optional(),
-});
-
-export const checkout = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const checkout = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
     const cashierId = req.user?.id;
+    if (!storeId || !cashierId) throw new AppError('Store tenant or cashier context missing', 400, 'NO_TENANT');
 
-    if (!storeId || !cashierId) {
-      res.status(400).json({ success: false, error: 'Store tenant or cashier context missing' });
-      return;
-    }
+    const data = req.body as CheckoutInput;
 
-    const data = checkoutSchema.parse(req.body);
-
-    // 1. Fetch all requested products and verify store ownership & stock
+    // 1. Verify all products belong to this store and are active
     const productIds = data.items.map((i) => i.productId);
     const products = await prisma.product.findMany({
-      where: {
-        id: { in: productIds },
-        storeId,
-        isActive: true,
-      },
+      where: { id: { in: productIds }, storeId, isActive: true },
     });
 
     if (products.length !== productIds.length) {
-      res.status(400).json({
-        success: false,
-        error: 'One or more items in the cart do not belong to this store or are discontinued',
-      });
-      return;
+      throw new AppError(
+        'One or more items in the cart do not belong to this store or are discontinued',
+        400,
+        'INVALID_CART_ITEMS',
+      );
     }
 
     const productMap = new Map(products.map((p) => [p.id, p]));
 
-    // Check stock availability
+    // 2. Check stock availability for each item
     for (const item of data.items) {
       const prod = productMap.get(item.productId)!;
       if (prod.currentStock < item.quantity) {
-        res.status(400).json({
-          success: false,
-          error: `Insufficient stock for "${prod.name}". Available: ${prod.currentStock}, Requested: ${item.quantity}`,
-        });
-        return;
+        throw new AppError(
+          `Insufficient stock for "${prod.name}". Available: ${prod.currentStock}, Requested: ${item.quantity}`,
+          400,
+          'INSUFFICIENT_STOCK',
+        );
       }
     }
 
-    // 2. Calculate subtotal, grand total
+    // 3. Calculate totals and snapshot COGS
     let calculatedSubtotal = 0;
     const saleItemsData = data.items.map((item) => {
       const prod = productMap.get(item.productId)!;
       const lineSubtotal = prod.sellingPrice * item.quantity;
       const lineTotal = Math.max(0, lineSubtotal - item.lineDiscount);
       calculatedSubtotal += lineTotal;
-
       return {
         productId: prod.id,
         productName: prod.name,
         quantity: item.quantity,
         unitPrice: prod.sellingPrice,
-        unitCost: prod.currentCostPrice, // SNAPSHOT HISTORICAL COGS!
+        unitCost: prod.currentCostPrice, // ← HISTORICAL COGS SNAPSHOT
         lineDiscount: item.lineDiscount,
         lineTotal,
       };
     });
 
     const grandTotal = Math.max(0, calculatedSubtotal - data.discountAmount + data.taxAmount);
-
-    // Verify total payments cover the grand total
     const totalPaid = data.payments.reduce((acc, p) => acc + p.amount, 0);
+
     if (Math.abs(totalPaid - grandTotal) > 0.05) {
-      res.status(400).json({
-        success: false,
-        error: `Total payment amount (${totalPaid.toFixed(2)}) does not match order grand total (${grandTotal.toFixed(2)})`,
-      });
-      return;
+      throw new AppError(
+        `Payment amount (${totalPaid.toFixed(2)} ETB) does not match order total (${grandTotal.toFixed(2)} ETB)`,
+        400,
+        'PAYMENT_MISMATCH',
+      );
     }
 
-    // 3. Generate receipt number: e.g. RCP-20261112-XXXX
+    // 4. Generate sequential receipt number
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
     const receiptNumber = `RCP-${dateStr}-${randomSuffix}`;
 
-    // 4. ATOMIC PRISMA TRANSACTION
+    // 5. ATOMIC PRISMA TRANSACTION
     const result = await prisma.$transaction(async (tx) => {
-      // Create Sales Order
       const order = await tx.salesOrder.create({
         data: {
           storeId,
@@ -121,15 +89,10 @@ export const checkout = async (req: AuthenticatedRequest, res: Response): Promis
         },
       });
 
-      // Create Sale Items with historical cost
       await tx.saleItem.createMany({
-        data: saleItemsData.map((item) => ({
-          ...item,
-          orderId: order.id,
-        })),
+        data: saleItemsData.map((item) => ({ ...item, orderId: order.id })),
       });
 
-      // Create Payments (Split tender support)
       await tx.payment.createMany({
         data: data.payments.map((p) => ({
           orderId: order.id,
@@ -141,11 +104,9 @@ export const checkout = async (req: AuthenticatedRequest, res: Response): Promis
         })),
       });
 
-      // Stock Ledger Deductions & Product Counter decrement
+      // Immutable stock ledger deductions
       for (const item of data.items) {
         const prod = productMap.get(item.productId)!;
-
-        // Append to immutable Stock Movement Ledger
         await tx.stockMovement.create({
           data: {
             storeId,
@@ -157,92 +118,77 @@ export const checkout = async (req: AuthenticatedRequest, res: Response): Promis
             notes: `Sold on Receipt #${receiptNumber}`,
           },
         });
-
-        // Decrement Product stock
         await tx.product.update({
           where: { id: item.productId },
-          data: {
-            currentStock: {
-              decrement: item.quantity,
-            },
-          },
+          data: { currentStock: { decrement: item.quantity } },
         });
       }
 
       return order;
     });
 
-    // 5. Fetch full receipt details to return to POS client
+    // 6. Return full receipt
     const fullReceipt = await prisma.salesOrder.findUnique({
       where: { id: result.id },
       include: {
-        cashier: {
-          select: { name: true, email: true },
-        },
+        cashier: { select: { name: true, email: true } },
         items: true,
         payments: true,
-        store: {
-          select: { name: true, phone: true, address: true, currency: true },
-        },
+        store: { select: { name: true, phone: true, address: true, currency: true } },
       },
     });
 
-    res.status(201).json({
-      success: true,
-      data: fullReceipt,
-    });
-  } catch (err: any) {
-    if (err instanceof z.ZodError) {
-      res.status(400).json({ success: false, error: err.errors[0].message });
-      return;
-    }
-    res.status(500).json({ success: false, error: err.message || 'Error processing checkout' });
+    res.status(201).json({ success: true, data: fullReceipt });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const getOrders = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getOrders = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    const { receipt, limit = '50' } = req.query;
+    const { receipt, limit = '50', page = '1' } = req.query;
+    const take = Math.min(parseInt(limit as string, 10), 200);
+    const skip = (parseInt(page as string, 10) - 1) * take;
 
     const where: any = { storeId };
     if (receipt && typeof receipt === 'string') {
-      where.receiptNumber = { contains: receipt as string };
+      where.receiptNumber = { contains: receipt, mode: 'insensitive' };
     }
 
-    const orders = await prisma.salesOrder.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      take: parseInt(limit as string, 10),
-      include: {
-        cashier: {
-          select: { name: true },
+    const [orders, total] = await prisma.$transaction([
+      prisma.salesOrder.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take,
+        skip,
+        include: {
+          cashier: { select: { name: true } },
+          items: true,
+          payments: true,
         },
-        items: true,
-        payments: true,
-      },
-    });
+      }),
+      prisma.salesOrder.count({ where }),
+    ]);
 
-    res.json({ success: true, data: orders });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching orders' });
+    res.json({
+      success: true,
+      data: orders,
+      meta: { total, page: parseInt(page as string, 10), limit: take, pages: Math.ceil(total / take) },
+    });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const getOrderReceipt = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getOrderReceipt = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    const id = req.params.id as string;
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    const id = req.params.id as string;
 
     const order = await prisma.salesOrder.findFirst({
       where: { id, storeId },
@@ -254,13 +200,10 @@ export const getOrderReceipt = async (req: AuthenticatedRequest, res: Response):
       },
     });
 
-    if (!order) {
-      res.status(404).json({ success: false, error: 'Receipt not found' });
-      return;
-    }
+    if (!order) throw NotFoundError('Receipt');
 
     res.json({ success: true, data: order });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching receipt' });
+  } catch (err) {
+    next(err);
   }
 };

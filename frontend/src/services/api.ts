@@ -31,7 +31,11 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   const json = await response.json().catch(() => ({ success: false, error: 'Network response was not JSON' }));
 
   if (!response.ok || !json.success) {
-    throw new Error(json.error || `Request failed with status ${response.status}`);
+    const errorMsg =
+      typeof json.error === 'string'
+        ? json.error
+        : (json.error?.message || json.message || `Request failed with status ${response.status}`);
+    throw new Error(errorMsg);
   }
 
   return json.data;

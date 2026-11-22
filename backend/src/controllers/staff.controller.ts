@@ -1,63 +1,46 @@
-import { Response } from 'express';
+import { Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
-import { z } from 'zod';
 import prisma from '../config/prisma';
 import { AuthenticatedRequest } from '../middleware/auth';
+import { AppError, NotFoundError, ConflictError } from '../utils/AppError';
+import { CreateStaffInput, UpdateStaffInput } from '../schemas';
 
-const createStaffSchema = z.object({
-  name: z.string().min(2),
-  email: z.string().email(),
-  password: z.string().min(6),
-  phone: z.string().optional(),
-  role: z.enum(['STORE_ADMIN', 'CASHIER']).default('CASHIER'),
-});
+const STAFF_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  phone: true,
+  role: true,
+  isActive: true,
+  createdAt: true,
+};
 
-export const getStaff = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getStaff = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
     const staff = await prisma.user.findMany({
       where: { storeId },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        role: true,
-        isActive: true,
-        createdAt: true,
-      },
+      select: STAFF_SELECT,
       orderBy: { createdAt: 'desc' },
     });
 
     res.json({ success: true, data: staff });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching staff' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const createStaff = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const createStaff = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    const data = createStaffSchema.parse(req.body);
+    const data = req.body as CreateStaffInput;
 
-    const existing = await prisma.user.findUnique({
-      where: { email: data.email },
-    });
-
-    if (existing) {
-      res.status(400).json({ success: false, error: 'A user with this email already exists' });
-      return;
-    }
+    const existing = await prisma.user.findUnique({ where: { email: data.email } });
+    if (existing) throw ConflictError('A user with this email already exists');
 
     const passwordHash = await bcrypt.hash(data.password, 12);
 
@@ -70,60 +53,55 @@ export const createStaff = async (req: AuthenticatedRequest, res: Response): Pro
         passwordHash,
         role: data.role,
       },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        role: true,
-        isActive: true,
-        createdAt: true,
-      },
+      select: STAFF_SELECT,
     });
 
     res.status(201).json({ success: true, data: user });
-  } catch (err: any) {
-    if (err instanceof z.ZodError) {
-      res.status(400).json({ success: false, error: err.errors[0].message });
-      return;
-    }
-    res.status(500).json({ success: false, error: err.message || 'Error creating staff' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const toggleStaffActive = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const updateStaff = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
+
     const id = req.params.id as string;
+    const data = req.body as UpdateStaffInput;
 
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    const user = await prisma.user.findFirst({ where: { id, storeId } });
+    if (!user) throw NotFoundError('Staff member');
 
-    const user = await prisma.user.findFirst({
-      where: { id, storeId },
+    const updated = await prisma.user.update({
+      where: { id },
+      data,
+      select: STAFF_SELECT,
     });
 
-    if (!user) {
-      res.status(404).json({ success: false, error: 'Staff member not found' });
-      return;
-    }
+    res.json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const toggleStaffActive = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const storeId = req.storeId;
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
+
+    const id = req.params.id as string;
+    const user = await prisma.user.findFirst({ where: { id, storeId } });
+    if (!user) throw NotFoundError('Staff member');
 
     const updated = await prisma.user.update({
       where: { id },
       data: { isActive: !user.isActive },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        isActive: true,
-      },
+      select: { id: true, name: true, email: true, role: true, isActive: true },
     });
 
     res.json({ success: true, data: updated });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error updating staff status' });
+  } catch (err) {
+    next(err);
   }
 };

@@ -1,55 +1,39 @@
-import { Request, Response } from 'express';
+import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
-import { z } from 'zod';
 import prisma from '../config/prisma';
 import { signToken } from '../utils/jwt';
+import { AppError, ConflictError, NotFoundError } from '../utils/AppError';
 import { AuthenticatedRequest } from '../middleware/auth';
+import {
+  LoginInput,
+  RegisterStoreInput,
+  ChangePasswordInput,
+} from '../schemas';
 
-const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(6),
-});
-
-const registerStoreSchema = z.object({
-  storeName: z.string().min(2),
-  ownerName: z.string().min(2),
-  email: z.string().email(),
-  password: z.string().min(6),
-  phone: z.string().optional(),
-  address: z.string().optional(),
-});
-
-export const login = async (req: Request, res: Response): Promise<void> => {
+export const login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const { email, password } = loginSchema.parse(req.body);
+    const { email, password } = req.body as LoginInput;
 
     const user = await prisma.user.findUnique({
       where: { email },
-      include: {
-        store: true,
-      },
+      include: { store: true },
     });
 
     if (!user || !user.isActive) {
-      res.status(401).json({ success: false, error: 'Invalid email or password' });
-      return;
+      throw new AppError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
     }
 
     const isValid = await bcrypt.compare(password, user.passwordHash);
     if (!isValid) {
-      res.status(401).json({ success: false, error: 'Invalid email or password' });
-      return;
+      throw new AppError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
     }
 
-    // Check store subscription status if not super admin
-    if (user.role !== 'SUPER_ADMIN' && user.store) {
-      if (user.store.status === 'SUSPENDED') {
-        res.status(403).json({
-          success: false,
-          error: 'Your store account is suspended. Please contact support or renew your subscription.',
-        });
-        return;
-      }
+    if (user.role !== 'SUPER_ADMIN' && user.store?.status === 'SUSPENDED') {
+      throw new AppError(
+        'Your store account is suspended. Please contact support or renew your subscription.',
+        403,
+        'STORE_SUSPENDED',
+      );
     }
 
     const token = signToken({
@@ -84,31 +68,21 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         },
       },
     });
-  } catch (err: any) {
-    if (err instanceof z.ZodError) {
-      res.status(400).json({ success: false, error: err.errors[0].message });
-      return;
-    }
-    res.status(500).json({ success: false, error: err.message || 'Internal server error' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const me = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const me = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
-    if (!req.user) {
-      res.status(401).json({ success: false, error: 'Unauthorized' });
-      return;
-    }
+    if (!req.user) throw new AppError('Authentication required', 401, 'UNAUTHORIZED');
 
     const user = await prisma.user.findUnique({
       where: { id: req.user.id },
       include: { store: true },
     });
 
-    if (!user) {
-      res.status(404).json({ success: false, error: 'User not found' });
-      return;
-    }
+    if (!user) throw NotFoundError('User');
 
     res.json({
       success: true,
@@ -122,34 +96,30 @@ export const me = async (req: AuthenticatedRequest, res: Response): Promise<void
         store: user.store,
       },
     });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Internal server error' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const registerStore = async (req: Request, res: Response): Promise<void> => {
+export const registerStore = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const data = registerStoreSchema.parse(req.body);
+    const data = req.body as RegisterStoreInput;
 
-    // Check if email already exists
-    const existing = await prisma.user.findUnique({
-      where: { email: data.email },
-    });
+    const existing = await prisma.user.findUnique({ where: { email: data.email } });
+    if (existing) throw ConflictError('An account with this email already exists');
 
-    if (existing) {
-      res.status(400).json({ success: false, error: 'An account with this email already exists' });
-      return;
-    }
-
-    const slug = data.storeName
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '') + '-' + Math.floor(1000 + Math.random() * 9000);
+    const slug =
+      data.storeName
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '') +
+      '-' +
+      Math.floor(1000 + Math.random() * 9000);
 
     const passwordHash = await bcrypt.hash(data.password, 12);
     const trialEndsAt = new Date();
-    trialEndsAt.setDate(trialEndsAt.getDate() + 14); // 14-day free trial
+    trialEndsAt.setDate(trialEndsAt.getDate() + 14);
 
     const result = await prisma.$transaction(async (tx) => {
       const store = await tx.store.create({
@@ -199,12 +169,37 @@ export const registerStore = async (req: Request, res: Response): Promise<void> 
         },
       },
     });
-  } catch (err: any) {
-    if (err instanceof z.ZodError) {
-      res.status(400).json({ success: false, error: err.errors[0].message });
-      return;
-    }
-    res.status(500).json({ success: false, error: err.message || 'Internal server error' });
+  } catch (err) {
+    next(err);
   }
 };
 
+export const changePassword = async (
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    if (!req.user) throw new AppError('Authentication required', 401, 'UNAUTHORIZED');
+
+    const { currentPassword, newPassword } = req.body as ChangePasswordInput;
+
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    if (!user) throw NotFoundError('User');
+
+    const isValid = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!isValid) {
+      throw new AppError('Current password is incorrect', 400, 'INVALID_PASSWORD');
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash },
+    });
+
+    res.json({ success: true, message: 'Password changed successfully' });
+  } catch (err) {
+    next(err);
+  }
+};

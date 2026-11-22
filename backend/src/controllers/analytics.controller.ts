@@ -1,14 +1,12 @@
-import { Response } from 'express';
+import { Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import { AuthenticatedRequest } from '../middleware/auth';
+import { AppError } from '../utils/AppError';
 
-export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
     // Start of today (00:00:00 UTC)
     const todayStart = new Date();
@@ -83,18 +81,15 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response)
         deadStockCount,
       },
     });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching analytics' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const getSalesTrends = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getSalesTrends = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
     const days = parseInt((req.query.days as string) || '7', 10);
     const startDate = new Date();
@@ -138,18 +133,15 @@ export const getSalesTrends = async (req: AuthenticatedRequest, res: Response): 
     const timeline = Object.values(trendMap);
 
     res.json({ success: true, data: timeline });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching sales trends' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const getLowStockItems = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getLowStockItems = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
     const products = await prisma.product.findMany({
       where: {
@@ -162,18 +154,15 @@ export const getLowStockItems = async (req: AuthenticatedRequest, res: Response)
     const lowStock = products.filter((p) => p.currentStock <= p.lowStockThreshold);
 
     res.json({ success: true, data: lowStock });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching low stock' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const getDeadStockItems = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getDeadStockItems = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
     const days = parseInt((req.query.days as string) || '30', 10);
     const thresholdDate = new Date();
@@ -199,18 +188,15 @@ export const getDeadStockItems = async (req: AuthenticatedRequest, res: Response
     const deadStock = allProducts.filter((p) => !activeSet.has(p.id));
 
     res.json({ success: true, data: deadStock });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching dead stock' });
+  } catch (err) {
+    next(err);
   }
 };
 
-export const getStaffPerformance = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+export const getStaffPerformance = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
-    if (!storeId) {
-      res.status(400).json({ success: false, error: 'Store tenant context missing' });
-      return;
-    }
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
     const staffMembers = await prisma.user.findMany({
       where: { storeId },
@@ -242,8 +228,7 @@ export const getStaffPerformance = async (req: AuthenticatedRequest, res: Respon
     );
 
     res.json({ success: true, data: staffStats });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Error fetching staff performance' });
+  } catch (err) {
+    next(err);
   }
 };
-
