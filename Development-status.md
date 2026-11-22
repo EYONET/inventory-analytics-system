@@ -87,6 +87,13 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-11-22:** Completed **Module 3B: Cart Improvements & Resilience**:
+  - Implemented `localStorage` cart persistence and rehydration so active transactions survive accidental tab close or page reloads.
+  - Built Retail Park/Hold Sale & Recall system (`HeldCartsModal`) allowing cashiers to park pending customer carts and recall them with 1 click.
+  - Created interactive `DiscountModal` supporting both percentage (%) with quick presets (5%, 10%, 15%, 20%) and fixed amount discounts in ETB.
+  - Implemented store policy discount ceiling validation (defaults to max 30%) with live discount deduction previews.
+  - Added order-level discount configuration and per-item discount tags in cart rows.
+  - Added Clear Cart confirmation modal to prevent accidental loss of customer items.
 * **2026-11-22:** Completed **Module 3A: POS Counter UI Integration**:
   - Wired live debounced server search (`GET /api/products?search=&category=`) with animated loader indicators.
   - Added non-blocking Floating Toast notifications for POS actions (`success`, `warning`, `error`, `info`) replacing window-focus-stealing alerts.

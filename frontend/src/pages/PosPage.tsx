@@ -2,11 +2,13 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { api } from '../services/api';
-import { Product, PaymentItem, SalesOrder } from '../types';
+import { Product, PaymentItem, SalesOrder, CartItem } from '../types';
 import { useBarcodeScanner, playScanBeep } from '../hooks/useBarcodeScanner';
 import { CameraScannerModal } from '../components/CameraScannerModal';
 import { SplitPaymentModal } from '../components/SplitPaymentModal';
 import { ThermalReceiptModal } from '../components/ThermalReceiptModal';
+import { DiscountModal } from '../components/DiscountModal';
+import { HeldCartsModal, HeldCart } from '../components/HeldCartsModal';
 import {
   Search,
   Camera,
@@ -21,6 +23,10 @@ import {
   X,
   Barcode,
   Layers,
+  Percent,
+  Bookmark,
+  Tag,
+  AlertCircle,
 } from 'lucide-react';
 
 interface ToastMessage {
@@ -34,10 +40,16 @@ export const PosPage: React.FC = () => {
   const {
     items,
     orderDiscount,
+    heldCarts,
     addItem,
     updateQuantity,
     removeItem,
+    setLineDiscount,
+    setOrderDiscount,
     clearCart,
+    parkCurrentCart,
+    recallCart,
+    deleteHeldCart,
     subtotal,
     discountTotal,
     grandTotal,
@@ -56,6 +68,12 @@ export const PosPage: React.FC = () => {
   const [completedOrder, setCompletedOrder] = useState<SalesOrder | null>(null);
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // Module 3B Modals
+  const [discountModalItem, setDiscountModalItem] = useState<CartItem | null>(null);
+  const [isOrderDiscountOpen, setIsOrderDiscountOpen] = useState(false);
+  const [isHeldCartsOpen, setIsHeldCartsOpen] = useState(false);
+  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchTimeoutRef = useRef<any>(null);
@@ -152,9 +170,18 @@ export const PosPage: React.FC = () => {
   };
 
   // Hardware Scanner Listener (Active when no modal is blocking)
+  const isAnyModalOpen =
+    isPaymentOpen ||
+    isCameraOpen ||
+    isReceiptOpen ||
+    !!discountModalItem ||
+    isOrderDiscountOpen ||
+    isHeldCartsOpen ||
+    isClearConfirmOpen;
+
   useBarcodeScanner({
     onScan: handleBarcodeScan,
-    enabled: !isPaymentOpen && !isCameraOpen && !isReceiptOpen,
+    enabled: !isAnyModalOpen,
   });
 
   // Global POS Keyboard Shortcuts (F2: search, Space: checkout, Esc: clear/close)
@@ -164,18 +191,37 @@ export const PosPage: React.FC = () => {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
-      } else if (e.code === 'Space' && (e.target as HTMLElement).tagName !== 'INPUT' && items.length > 0) {
+      } else if (
+        e.code === 'Space' &&
+        (e.target as HTMLElement).tagName !== 'INPUT' &&
+        items.length > 0 &&
+        !isAnyModalOpen
+      ) {
         e.preventDefault();
         setIsPaymentOpen(true);
       } else if (e.key === 'Escape') {
         if (isPaymentOpen) setIsPaymentOpen(false);
         if (isCameraOpen) setIsCameraOpen(false);
         if (isReceiptOpen) setIsReceiptOpen(false);
+        if (discountModalItem) setDiscountModalItem(null);
+        if (isOrderDiscountOpen) setIsOrderDiscountOpen(false);
+        if (isHeldCartsOpen) setIsHeldCartsOpen(false);
+        if (isClearConfirmOpen) setIsClearConfirmOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [items.length, isPaymentOpen, isCameraOpen, isReceiptOpen]);
+  }, [
+    items.length,
+    isPaymentOpen,
+    isCameraOpen,
+    isReceiptOpen,
+    discountModalItem,
+    isOrderDiscountOpen,
+    isHeldCartsOpen,
+    isClearConfirmOpen,
+    isAnyModalOpen,
+  ]);
 
   // Checkout submission to backend
   const handleCheckoutConfirm = async (payments: PaymentItem[]) => {
@@ -208,11 +254,29 @@ export const PosPage: React.FC = () => {
       // Refresh stock counts in catalog
       fetchProducts(searchQuery, selectedCategory, false);
     } catch (err: any) {
-      // Re-throw so SplitPaymentModal can display the error banner
       throw err;
     } finally {
       setIsProcessingOrder(false);
     }
+  };
+
+  // Hold & Recall handlers
+  const handleParkSale = (label: string) => {
+    const parked = parkCurrentCart(label);
+    if (parked) {
+      showToast('success', `Sale parked as "${parked.label}" (${parked.items.length} items)`);
+      setIsHeldCartsOpen(false);
+    }
+  };
+
+  const handleRecallSale = (cart: HeldCart) => {
+    if (items.length > 0) {
+      // Park current before resuming if cashier has unsaved items
+      parkCurrentCart(`Auto-parked on recall (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`);
+    }
+    recallCart(cart.id);
+    showToast('success', `Resumed sale "${cart.label}"`);
+    setIsHeldCartsOpen(false);
   };
 
   return (
@@ -404,7 +468,7 @@ export const PosPage: React.FC = () => {
       {/* RIGHT: Active Shopping Cart Panel */}
       <div className="w-full lg:w-96 xl:w-[420px] flex flex-col bg-slate-900 border-l border-slate-800 shrink-0">
         {/* Cart Header */}
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center space-x-2">
             <ShoppingBag className="w-5 h-5 text-emerald-400" />
             <h3 className="font-bold text-base text-white">Current Cart</h3>
@@ -412,16 +476,32 @@ export const PosPage: React.FC = () => {
               {itemCount}
             </span>
           </div>
-          {items.length > 0 && (
+
+          <div className="flex items-center space-x-2">
+            {/* Park / Hold Button */}
             <button
-              onClick={clearCart}
-              title="Clear entire cart"
-              className="text-xs text-slate-400 hover:text-rose-400 flex items-center space-x-1 transition-colors"
+              onClick={() => setIsHeldCartsOpen(true)}
+              title="Park current cart or view held sales"
+              className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                heldCarts.length > 0
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear</span>
+              <Bookmark className="w-3.5 h-3.5" />
+              <span>{heldCarts.length > 0 ? `Held (${heldCarts.length})` : 'Park Sale'}</span>
             </button>
-          )}
+
+            {items.length > 0 && (
+              <button
+                onClick={() => setIsClearConfirmOpen(true)}
+                title="Clear entire cart"
+                className="text-xs text-slate-400 hover:text-rose-400 flex items-center space-x-1 p-1 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Cart Item List */}
@@ -441,7 +521,7 @@ export const PosPage: React.FC = () => {
                 className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/60 flex flex-col space-y-2"
               >
                 <div className="flex items-start justify-between">
-                  <div className="pr-2">
+                  <div className="pr-2 flex-1">
                     <h5 className="text-sm font-semibold text-white leading-tight">
                       {item.product.name}
                     </h5>
@@ -456,12 +536,30 @@ export const PosPage: React.FC = () => {
                       )}
                     </div>
                   </div>
-                  <button
-                    onClick={() => removeItem(item.product.id)}
-                    className="text-slate-400 hover:text-rose-400 p-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+
+                  <div className="flex items-center space-x-1">
+                    {/* Item Discount Trigger */}
+                    <button
+                      onClick={() => setDiscountModalItem(item)}
+                      title="Apply item discount"
+                      className={`p-1.5 rounded-lg text-xs font-bold transition-colors ${
+                        item.lineDiscount > 0
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          : 'text-slate-400 hover:text-amber-300 hover:bg-slate-750'
+                      }`}
+                    >
+                      <Tag className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Delete Item */}
+                    <button
+                      onClick={() => removeItem(item.product.id)}
+                      title="Remove item"
+                      className="text-slate-400 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-750"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between pt-1">
@@ -519,20 +617,29 @@ export const PosPage: React.FC = () => {
         {/* Cart Sticky Totals Footer */}
         <div className="p-5 border-t border-slate-800 bg-slate-900 space-y-3">
           <div className="space-y-1.5 text-xs text-slate-300">
-            <div className="flex justify-between">
+            <div className="flex justify-between items-center">
               <span>Subtotal:</span>
               <span className="font-mono">
                 {subtotal.toFixed(2)} {currency}
               </span>
             </div>
-            {discountTotal > 0 && (
-              <div className="flex justify-between text-amber-400">
-                <span>Discounts Applied:</span>
-                <span className="font-mono">
+
+            {/* Order-level discount row */}
+            <div className="flex justify-between items-center">
+              <button
+                onClick={() => setIsOrderDiscountOpen(true)}
+                className="text-[11px] text-amber-400 hover:text-amber-300 flex items-center space-x-1 underline decoration-dashed"
+              >
+                <Percent className="w-3 h-3" />
+                <span>{orderDiscount > 0 ? 'Edit Order Discount' : '+ Add Order Discount'}</span>
+              </button>
+              {discountTotal > 0 && (
+                <span className="font-mono text-amber-400 font-bold">
                   -{discountTotal.toFixed(2)} {currency}
                 </span>
-              </div>
-            )}
+              )}
+            </div>
+
             <div className="flex justify-between text-base font-bold text-white pt-2 border-t border-slate-800">
               <span>Grand Total:</span>
               <span className="text-xl font-mono text-emerald-400">
@@ -556,13 +663,101 @@ export const PosPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Modals */}
+      {/* Clear Cart Confirmation Dialog */}
+      {isClearConfirmOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center space-x-3 text-rose-400">
+              <AlertCircle className="w-6 h-6" />
+              <h3 className="font-bold text-base text-white">Clear Active Cart?</h3>
+            </div>
+            <p className="text-xs text-slate-400">
+              This will remove all {itemCount} items from the current cart. You can also park the sale instead if you want to resume it later.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-2">
+              <button
+                onClick={() => setIsClearConfirmOpen(false)}
+                className="py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-xl transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  clearCart();
+                  showToast('info', 'Cart cleared.');
+                  setIsClearConfirmOpen(false);
+                }}
+                className="py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-xl shadow-md transition-colors"
+              >
+                Clear Cart
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Line Item Discount Modal */}
+      {discountModalItem && (
+        <DiscountModal
+          isOpen={!!discountModalItem}
+          onClose={() => setDiscountModalItem(null)}
+          item={discountModalItem}
+          currency={currency}
+          onApply={(amount) => {
+            setLineDiscount(discountModalItem.product.id, amount);
+            showToast(
+              'success',
+              amount > 0
+                ? `Discount of ${amount.toFixed(2)} ${currency} applied to "${discountModalItem.product.name}"`
+                : `Discount removed from "${discountModalItem.product.name}"`
+            );
+          }}
+        />
+      )}
+
+      {/* Order-Level Discount Modal */}
+      {isOrderDiscountOpen && (
+        <DiscountModal
+          isOpen={isOrderDiscountOpen}
+          onClose={() => setIsOrderDiscountOpen(false)}
+          orderSubtotal={subtotal}
+          currency={currency}
+          onApply={(amount) => {
+            setOrderDiscount(amount);
+            showToast(
+              'success',
+              amount > 0
+                ? `Order discount of ${amount.toFixed(2)} ${currency} applied`
+                : 'Order discount removed'
+            );
+          }}
+        />
+      )}
+
+      {/* Held & Parked Sales Modal */}
+      <HeldCartsModal
+        isOpen={isHeldCartsOpen}
+        onClose={() => setIsHeldCartsOpen(false)}
+        heldCarts={heldCarts}
+        onRecall={handleRecallSale}
+        onDelete={(id) => {
+          deleteHeldCart(id);
+          showToast('info', 'Parked sale discarded');
+        }}
+        onHoldCurrent={handleParkSale}
+        hasCurrentItems={items.length > 0}
+        currentGrandTotal={grandTotal}
+        currency={currency}
+      />
+
+      {/* Camera Scanner Modal */}
       <CameraScannerModal
         isOpen={isCameraOpen}
         onClose={() => setIsCameraOpen(false)}
         onScan={handleBarcodeScan}
       />
 
+      {/* Split Payment Modal */}
       <SplitPaymentModal
         isOpen={isPaymentOpen}
         onClose={() => setIsPaymentOpen(false)}
@@ -572,6 +767,7 @@ export const PosPage: React.FC = () => {
         isProcessing={isProcessingOrder}
       />
 
+      {/* Thermal Receipt Modal */}
       <ThermalReceiptModal
         isOpen={isReceiptOpen}
         onClose={() => setIsReceiptOpen(false)}
