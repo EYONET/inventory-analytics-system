@@ -87,6 +87,12 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  bulkImportProducts: (products: any[]) =>
+    request<any>('/products/bulk-import', {
+      method: 'POST',
+      body: JSON.stringify({ products }),
+    }),
+
   deleteProduct: (id: string) =>
     request<any>(`/products/${id}`, {
       method: 'DELETE',

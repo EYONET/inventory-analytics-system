@@ -82,6 +82,22 @@ export const adjustStockSchema = z.object({
   referenceId: z.string().optional(),
 });
 
+export const bulkProductItemSchema = z.object({
+  name: z.string().min(2, 'Name must be at least 2 characters').max(200),
+  sku: z.string().min(2, 'SKU must be at least 2 characters').max(50),
+  barcode: z.string().min(2, 'Barcode must be at least 2 characters').max(100),
+  category: z.string().min(1).max(100).default('General'),
+  description: z.string().max(500).optional(),
+  sellingPrice: z.number().positive('Selling price must be positive'),
+  currentCostPrice: z.number().nonnegative('Cost price cannot be negative').default(0),
+  initialStock: z.number().int().nonnegative('Stock cannot be negative').default(0),
+  lowStockThreshold: z.number().int().positive().default(5),
+});
+
+export const bulkImportSchema = z.object({
+  products: z.array(bulkProductItemSchema).min(1, 'At least one product is required').max(500, 'Max 500 products per batch'),
+});
+
 // ─── Orders / Checkout ───────────────────────────────────────────────────────
 
 export const checkoutItemSchema = z.object({
@@ -171,6 +187,7 @@ export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
 export type CreateProductInput = z.infer<typeof createProductSchema>;
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type AdjustStockInput = z.infer<typeof adjustStockSchema>;
+export type BulkImportInput = z.infer<typeof bulkImportSchema>;
 export type CheckoutInput = z.infer<typeof checkoutSchema>;
 export type VoidOrderInput = z.infer<typeof voidOrderSchema>;
 export type CreateStaffInput = z.infer<typeof createStaffSchema>;

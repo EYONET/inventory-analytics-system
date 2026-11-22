@@ -5,11 +5,17 @@ import {
   createProduct,
   updateProduct,
   adjustStock,
+  bulkImportProducts,
   deleteProduct,
 } from '../controllers/product.controller';
 import { authenticate, requireTenant, requireRole } from '../middleware/auth';
 import { validate } from '../middleware/validate';
-import { createProductSchema, updateProductSchema, adjustStockSchema } from '../schemas';
+import {
+  createProductSchema,
+  updateProductSchema,
+  adjustStockSchema,
+  bulkImportSchema,
+} from '../schemas';
 
 const router = Router();
 
@@ -21,15 +27,18 @@ router.use(authenticate, requireTenant);
 router.get('/', getProducts);
 router.get('/barcode/:barcode', getProductByBarcode);
 
-// POST   /api/products             — STORE_ADMIN+ only
-// PUT    /api/products/:id         — STORE_ADMIN+ only
-// POST   /api/products/:id/adjust-stock — STORE_ADMIN+ only
-// DELETE /api/products/:id         — STORE_ADMIN+ only (soft delete)
+// STORE_ADMIN or SUPER_ADMIN endpoints:
 router.post(
   '/',
   requireRole(['STORE_ADMIN', 'SUPER_ADMIN']),
   validate(createProductSchema),
   createProduct,
+);
+router.post(
+  '/bulk-import',
+  requireRole(['STORE_ADMIN', 'SUPER_ADMIN']),
+  validate(bulkImportSchema),
+  bulkImportProducts,
 );
 router.put(
   '/:id',

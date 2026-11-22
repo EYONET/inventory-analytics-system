@@ -6,6 +6,7 @@ import {
   CreateProductInput,
   UpdateProductInput,
   AdjustStockInput,
+  BulkImportInput,
 } from '../schemas';
 
 export const getProducts = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
@@ -181,6 +182,108 @@ export const adjustStock = async (req: AuthenticatedRequest, res: Response, next
     });
 
     res.json({ success: true, data: result });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const bulkImportProducts = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const storeId = req.storeId;
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
+
+    const { products } = req.body as BulkImportInput;
+
+    // Fetch existing barcodes & SKUs in this store to avoid collisions
+    const existing = await prisma.product.findMany({
+      where: { storeId },
+      select: { sku: true, barcode: true },
+    });
+
+    const existingSkus = new Set(existing.map((e) => e.sku.toLowerCase()));
+    const existingBarcodes = new Set(existing.map((e) => e.barcode));
+
+    const validToInsert: typeof products = [];
+    const skipped: Array<{ name: string; sku: string; reason: string }> = [];
+
+    const batchSkus = new Set<string>();
+    const batchBarcodes = new Set<string>();
+
+    for (const item of products) {
+      const lowerSku = item.sku.toLowerCase();
+      if (existingSkus.has(lowerSku) || batchSkus.has(lowerSku)) {
+        skipped.push({ name: item.name, sku: item.sku, reason: 'Duplicate SKU already exists' });
+        continue;
+      }
+      if (existingBarcodes.has(item.barcode) || batchBarcodes.has(item.barcode)) {
+        skipped.push({ name: item.name, sku: item.sku, reason: 'Duplicate Barcode already exists' });
+        continue;
+      }
+
+      batchSkus.add(lowerSku);
+      batchBarcodes.add(item.barcode);
+      validToInsert.push(item);
+    }
+
+    if (validToInsert.length === 0) {
+      res.json({
+        success: true,
+        data: {
+          insertedCount: 0,
+          skippedCount: skipped.length,
+          skipped,
+        },
+      });
+      return;
+    }
+
+    const inserted = await prisma.$transaction(async (tx) => {
+      const createdProducts: any[] = [];
+
+      for (const item of validToInsert) {
+        const prod = await tx.product.create({
+          data: {
+            storeId,
+            name: item.name,
+            sku: item.sku,
+            barcode: item.barcode,
+            category: item.category || 'General',
+            description: item.description,
+            sellingPrice: item.sellingPrice,
+            currentCostPrice: item.currentCostPrice || 0,
+            currentStock: item.initialStock || 0,
+            lowStockThreshold: item.lowStockThreshold || 5,
+          },
+        });
+
+        if (item.initialStock && item.initialStock > 0) {
+          await tx.stockMovement.create({
+            data: {
+              storeId,
+              productId: prod.id,
+              movementType: 'INITIAL',
+              quantityDelta: item.initialStock,
+              unitCostAtTime: item.currentCostPrice || 0,
+              notes: 'Initial stock intake from CSV bulk import',
+            },
+          });
+        }
+
+        createdProducts.push(prod);
+      }
+
+      return createdProducts;
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Successfully imported ${inserted.length} products (${skipped.length} skipped).`,
+      data: {
+        insertedCount: inserted.length,
+        skippedCount: skipped.length,
+        skipped,
+      },
+    });
   } catch (err) {
     next(err);
   }

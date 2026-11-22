@@ -87,6 +87,13 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-11-22:** Completed **Module 4B: Product Master Management & Bulk CSV Onboarding**:
+  - Built backend bulk product import endpoint (`POST /api/products/bulk-import`) with batch collision skipping (SKU/barcode) and atomic `StockMovement` creation.
+  - Implemented `CsvImportModal` supporting direct file upload (.csv/.txt), drag & drop, text paste, live preview with error highlighting, and CSV template download.
+  - Added inline click-to-edit for quick selling price adjustments directly inside the inventory table.
+  - Built full Edit Product modal allowing updates to name, category, price, confidential cost price, threshold, and active status.
+  - Added Export Catalog CSV feature for store-wide stocktaking audits and backups.
+  - Enhanced Stock Adjustment modal supporting `PURCHASE`, `DAMAGE` (shrinkage), `RETURN`, and `ADJUSTMENT` movement types.
 * **2026-11-22:** Completed **Module 4A: Store Admin Dashboard & Visual Analytics**:
   - Installed `recharts` for rich visual charting in dark mode.
   - Built interactive Area Chart visualizing Gross Sales, COGS, and True Net Profit timelines.
