@@ -1,12 +1,18 @@
 import React, { createContext, useContext, useState } from 'react';
 import { Product, CartItem } from '../types';
 
+export interface AddItemResult {
+  success: boolean;
+  reason?: string;
+  newQuantity?: number;
+}
+
 interface CartContextType {
   items: CartItem[];
   orderDiscount: number;
   taxAmount: number;
-  addItem: (product: Product, quantity?: number) => void;
-  updateQuantity: (productId: string, quantity: number) => void;
+  addItem: (product: Product, quantity?: number) => AddItemResult;
+  updateQuantity: (productId: string, quantity: number) => boolean;
   removeItem: (productId: string) => void;
   setLineDiscount: (productId: string, discount: number) => void;
   setOrderDiscount: (discount: number) => void;
@@ -24,30 +30,75 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [orderDiscount, setOrderDiscount] = useState<number>(0);
   const [taxAmount] = useState<number>(0);
 
-  const addItem = (product: Product, quantity = 1) => {
+  const addItem = (product: Product, quantity = 1): AddItemResult => {
+    if (product.currentStock <= 0) {
+      return { success: false, reason: `"${product.name}" is completely out of stock.` };
+    }
+
+    let result: AddItemResult = { success: true };
+
     setItems((prev) => {
       const existingIndex = prev.findIndex((i) => i.product.id === product.id);
+
       if (existingIndex > -1) {
+        const existingQty = prev[existingIndex].quantity;
+        const targetQty = existingQty + quantity;
+
+        if (targetQty > product.currentStock) {
+          result = {
+            success: false,
+            reason: `Only ${product.currentStock} units available for "${product.name}" (${existingQty} already in cart).`,
+            newQuantity: existingQty,
+          };
+          return prev;
+        }
+
         const updated = [...prev];
-        const newQty = updated[existingIndex].quantity + quantity;
         updated[existingIndex] = {
           ...updated[existingIndex],
-          quantity: newQty,
+          quantity: targetQty,
         };
+        result = { success: true, newQuantity: targetQty };
         return updated;
       }
+
+      if (quantity > product.currentStock) {
+        result = {
+          success: false,
+          reason: `Only ${product.currentStock} units available for "${product.name}".`,
+          newQuantity: 0,
+        };
+        return prev;
+      }
+
+      result = { success: true, newQuantity: quantity };
       return [...prev, { product, quantity, lineDiscount: 0 }];
     });
+
+    return result;
   };
 
-  const updateQuantity = (productId: string, quantity: number) => {
+  const updateQuantity = (productId: string, quantity: number): boolean => {
     if (quantity <= 0) {
       removeItem(productId);
-      return;
+      return true;
     }
+
+    let success = true;
     setItems((prev) =>
-      prev.map((i) => (i.product.id === productId ? { ...i, quantity } : i))
+      prev.map((i) => {
+        if (i.product.id === productId) {
+          if (quantity > i.product.currentStock) {
+            success = false;
+            return i;
+          }
+          return { ...i, quantity };
+        }
+        return i;
+      })
     );
+
+    return success;
   };
 
   const removeItem = (productId: string) => {
@@ -107,4 +158,3 @@ export const useCart = (): CartContextType => {
   }
   return context;
 };
-

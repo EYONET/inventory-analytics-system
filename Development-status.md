@@ -87,6 +87,14 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-11-22:** Completed **Module 3A: POS Counter UI Integration**:
+  - Wired live debounced server search (`GET /api/products?search=&category=`) with animated loader indicators.
+  - Added non-blocking Floating Toast notifications for POS actions (`success`, `warning`, `error`, `info`) replacing window-focus-stealing alerts.
+  - Enhanced hardware barcode scanner integration with audio beeps and real-time stock-limit validation.
+  - Implemented manual barcode input fallback inside search bar (press Enter to look up barcode directly).
+  - Enhanced `CartContext` with real-time stock capping so cashiers cannot add more items than physically available in store stock.
+  - Connected `handleCheckoutConfirm` to re-throw backend transaction errors into `SplitPaymentModal` error banners.
+  - Added visual hotkey indicators in the POS interface (`F2` Search, `Space` Checkout, `Esc` Dismiss).
 * **2026-11-22:** Completed **Module 2A: Input Validation & Error Handling**:
   - Implemented centralized `AppError` class with standard status codes and operational flags.
   - Implemented reusable `validate` & `validateQuery` middleware using Zod schemas for all request payloads.
