@@ -133,8 +133,9 @@ export const api = {
     }),
 
   // Analytics (Store Admin)
-  getDashboardKPIs: () => request<any>('/analytics/dashboard'),
+  getDashboardKPIs: (days = 1) => request<any>(`/analytics/dashboard?days=${days}`),
   getSalesTrends: (days = 7) => request<any[]>(`/analytics/trends?days=${days}`),
+  getTopProducts: (days = 30, limit = 10) => request<any[]>(`/analytics/top-products?days=${days}&limit=${limit}`),
   getLowStockItems: () => request<any[]>('/analytics/low-stock'),
   getDeadStockItems: (days = 30) => request<any[]>(`/analytics/dead-stock?days=${days}`),
   getStaffPerformance: () => request<any[]>('/analytics/staff'),

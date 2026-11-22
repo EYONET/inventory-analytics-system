@@ -87,6 +87,14 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-11-22:** Completed **Module 4A: Store Admin Dashboard & Visual Analytics**:
+  - Installed `recharts` for rich visual charting in dark mode.
+  - Built interactive Area Chart visualizing Gross Sales, COGS, and True Net Profit timelines.
+  - Built horizontal Bar Chart displaying Top 8 Selling Products ranked by generated revenue.
+  - Added dynamic date range selector (Today, Last 7 Days, Last 30 Days) updating KPIs and charts in real-time.
+  - Implemented 1-click Quick Restock modal directly from the Low Stock warning panel.
+  - Added CSV Export capability for financial timeline data.
+  - Added Cashier & Staff Sales Velocity table tracking revenue and average ticket sizes per staff member.
 * **2026-11-22:** Completed **Module 2D: Checkout Engine Polish & Sequential Receipts**:
   - Implemented tenant-specific formatted sequential receipt numbering: `[STORE_PREFIX]-[YEAR]-[00001]` (e.g. `BOLE-2026-00042`).
   - Added pre-checkout stock validation with informative error messages.

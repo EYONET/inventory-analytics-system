@@ -8,16 +8,22 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response,
     const storeId = req.storeId;
     if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    // Start of today (00:00:00 UTC)
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    const days = parseInt((req.query.days as string) || '1', 10);
+    const startDate = new Date();
+    if (days === 1) {
+      // Today (00:00:00 local/UTC)
+      startDate.setHours(0, 0, 0, 0);
+    } else {
+      startDate.setDate(startDate.getDate() - days);
+      startDate.setHours(0, 0, 0, 0);
+    }
 
-    // Fetch today's completed orders with their items
-    const todayOrders = await prisma.salesOrder.findMany({
+    // Fetch completed orders within range
+    const orders = await prisma.salesOrder.findMany({
       where: {
         storeId,
         status: 'COMPLETED',
-        createdAt: { gte: todayStart },
+        createdAt: { gte: startDate },
       },
       include: {
         items: true,
@@ -28,7 +34,7 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response,
     let todayDiscounts = 0;
     let todayCOGS = 0;
 
-    for (const order of todayOrders) {
+    for (const order of orders) {
       todayGrossSales += order.grandTotal;
       todayDiscounts += order.discountAmount;
       for (const item of order.items) {
@@ -37,7 +43,7 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response,
     }
 
     const todayNetProfit = Math.max(0, todayGrossSales - todayCOGS);
-    const todayOrdersCount = todayOrders.length;
+    const todayOrdersCount = orders.length;
     const averageOrderValue = todayOrdersCount > 0 ? todayGrossSales / todayOrdersCount : 0;
     const profitMargin = todayGrossSales > 0 ? (todayNetProfit / todayGrossSales) * 100 : 0;
 
@@ -72,6 +78,7 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response,
       success: true,
       data: {
         todayGrossSales,
+        todayDiscounts,
         todayCOGS,
         todayNetProfit,
         profitMargin: Math.round(profitMargin * 10) / 10,
@@ -79,6 +86,7 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response,
         averageOrderValue: Math.round(averageOrderValue * 100) / 100,
         lowStockCount,
         deadStockCount,
+        periodDays: days,
       },
     });
   } catch (err) {
@@ -126,13 +134,58 @@ export const getSalesTrends = async (req: AuthenticatedRequest, res: Response, n
           orderCOGS += item.unitCost * item.quantity;
         }
         trendMap[key].cogs += orderCOGS;
-        trendMap[key].profit += order.grandTotal - orderCOGS;
+        trendMap[key].profit += Math.max(0, order.grandTotal - orderCOGS);
       }
     }
 
     const timeline = Object.values(trendMap);
-
     res.json({ success: true, data: timeline });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getTopProducts = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const storeId = req.storeId;
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
+
+    const days = parseInt((req.query.days as string) || '30', 10);
+    const limit = Math.min(parseInt((req.query.limit as string) || '10', 10), 50);
+
+    const startDate = new Date();
+    startDate.setDate(startDate.getDate() - days);
+
+    // Group items sold within time period
+    const saleItems = await prisma.saleItem.groupBy({
+      by: ['productId', 'productName'],
+      where: {
+        order: {
+          storeId,
+          status: 'COMPLETED',
+          createdAt: { gte: startDate },
+        },
+      },
+      _sum: {
+        quantity: true,
+        lineTotal: true,
+      },
+      orderBy: {
+        _sum: {
+          lineTotal: 'desc',
+        },
+      },
+      take: limit,
+    });
+
+    const topList = saleItems.map((item) => ({
+      productId: item.productId,
+      name: item.productName,
+      unitsSold: item._sum.quantity || 0,
+      totalRevenue: item._sum.lineTotal || 0,
+    }));
+
+    res.json({ success: true, data: topList });
   } catch (err) {
     next(err);
   }
@@ -152,7 +205,6 @@ export const getLowStockItems = async (req: AuthenticatedRequest, res: Response,
     });
 
     const lowStock = products.filter((p) => p.currentStock <= p.lowStockThreshold);
-
     res.json({ success: true, data: lowStock });
   } catch (err) {
     next(err);

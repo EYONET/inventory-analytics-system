@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   getDashboardKPIs,
   getSalesTrends,
+  getTopProducts,
   getLowStockItems,
   getDeadStockItems,
   getStaffPerformance,
@@ -15,9 +16,9 @@ router.use(authenticate, requireTenant, requireRole(['STORE_ADMIN', 'SUPER_ADMIN
 
 router.get('/dashboard', getDashboardKPIs);
 router.get('/trends', getSalesTrends);
+router.get('/top-products', getTopProducts);
 router.get('/low-stock', getLowStockItems);
 router.get('/dead-stock', getDeadStockItems);
 router.get('/staff', getStaffPerformance);
 
 export default router;
-
