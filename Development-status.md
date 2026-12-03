@@ -87,6 +87,10 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-12-04:** Completed **Modules 4F, 3C, and 3D**:
+  - **Module 4F (`PrintableQrPage.tsx`, `index.css`)**: Replaced external QR image API with 100% offline in-browser `qrcode` Data URL rendering, added search & category filtering, per-item sticker copy counts, field toggles (Store, Price, SKU), and A4 3x8 Grid vs. 58mm Thermal Label Roll print layouts.
+  - **Module 3C (`ThermalReceiptModal.tsx`, `PosPage.tsx`, `index.css`)**: Added 80mm/58mm thermal paper width switcher (with matching `@media print` sizing), Amharic/English (`አማ/EN`) bilingual receipt toggle, line-item discount breakdown, offline-queued receipt indicator, and 1-click **Reprint Last Receipt** button persisted across refreshes.
+  - **Module 3D (`offlinePos.ts`, `OfflineQueueModal.tsx`, `PosPage.tsx`)**: Implemented per-store `localStorage` catalog caching, offline barcode/SKU lookup fallback, live Online/Offline connectivity badge, automatic offline sale queuing with immediate local stock deduction, and an **Offline Sales Sync Queue** modal with auto-sync on reconnect.
 * **2026-12-04:** Completed **Module 4E: Super Admin SaaS Portal Upgrades**:
   - Upgraded `superAdmin.controller.ts` with `getTenantDetails` (`GET /api/super-admin/tenants/:id`), `getPlatformRevenueTrends` (`GET /api/super-admin/revenue-trends`), early-renewal expiry extension, `paymentReference` persistence, and `AuditLog` tracking on subscription activation & store status changes.
   - Filtered `getPlatformStats` GMV calculation to `COMPLETED` orders only (excluding voided receipts).

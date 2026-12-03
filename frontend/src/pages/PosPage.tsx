@@ -9,6 +9,21 @@ import { SplitPaymentModal } from '../components/SplitPaymentModal';
 import { ThermalReceiptModal } from '../components/ThermalReceiptModal';
 import { DiscountModal } from '../components/DiscountModal';
 import { HeldCartsModal, HeldCart } from '../components/HeldCartsModal';
+import { OfflineQueueModal } from '../components/OfflineQueueModal';
+import {
+  QueuedOfflineOrder,
+  buildOfflineOrderRecord,
+  decrementCachedCatalogStock,
+  filterCachedProducts,
+  findCachedByBarcode,
+  isNetworkFailure,
+  loadCachedCatalog,
+  loadLastReceipt,
+  loadOfflineQueue,
+  saveCachedCatalog,
+  saveLastReceipt,
+  saveOfflineQueue,
+} from '../utils/offlinePos';
 import {
   Search,
   Camera,
@@ -27,6 +42,10 @@ import {
   Bookmark,
   Tag,
   AlertCircle,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+  Printer,
 } from 'lucide-react';
 
 interface ToastMessage {
@@ -36,7 +55,7 @@ interface ToastMessage {
 }
 
 export const PosPage: React.FC = () => {
-  const { store } = useAuth();
+  const { store, user } = useAuth();
   const {
     items,
     orderDiscount,
@@ -55,6 +74,9 @@ export const PosPage: React.FC = () => {
     grandTotal,
     itemCount,
   } = useCart();
+
+  const storeId = store?.id || user?.storeId || 'default';
+  const currency = store?.currency || 'ETB';
 
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<string[]>(['All']);
@@ -75,9 +97,20 @@ export const PosPage: React.FC = () => {
   const [isHeldCartsOpen, setIsHeldCartsOpen] = useState(false);
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
 
+  // Module 3C & 3D: Reprint Last Receipt + Offline Mode & Queue
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [isUsingCachedCatalog, setIsUsingCachedCatalog] = useState(false);
+  const [offlineQueue, setOfflineQueue] = useState<QueuedOfflineOrder[]>(() =>
+    loadOfflineQueue(storeId),
+  );
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const [isQueueModalOpen, setIsQueueModalOpen] = useState(false);
+  const [lastReceipt, setLastReceipt] = useState<SalesOrder | null>(() => loadLastReceipt(storeId));
+
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchTimeoutRef = useRef<any>(null);
-  const currency = store?.currency || 'ETB';
 
   // Floating Toast dispatcher
   const showToast = useCallback((type: 'success' | 'error' | 'warning' | 'info', message: string) => {
@@ -85,15 +118,30 @@ export const PosPage: React.FC = () => {
     setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
+    }, 3400);
   }, []);
 
-  // Fetch products from server (supports filtering & search)
+  // Keep offline queue and last receipt synced with storeId changes
+  useEffect(() => {
+    setOfflineQueue(loadOfflineQueue(storeId));
+    setLastReceipt(loadLastReceipt(storeId));
+  }, [storeId]);
+
+  // Fetch products from server with automatic localStorage offline fallback
   const fetchProducts = useCallback(
     async (query = '', category = 'All', isInitial = false) => {
       try {
         if (isInitial) setIsLoadingCatalog(true);
         else setIsSearching(true);
+
+        if (!navigator.onLine) {
+          const cached = loadCachedCatalog(storeId);
+          setProducts(filterCachedProducts(cached, query, category));
+          const uniqueCats = Array.from(new Set(cached.map((p) => p.category)));
+          setCategories(['All', ...uniqueCats]);
+          setIsUsingCachedCatalog(true);
+          return;
+        }
 
         const params: { search?: string; category?: string; activeOnly: boolean } = {
           activeOnly: true,
@@ -103,20 +151,35 @@ export const PosPage: React.FC = () => {
 
         const data = await api.getProducts(params);
         setProducts(data);
+        setIsUsingCachedCatalog(false);
+        setIsOnline(true);
 
-        // Update category list if initial or broad query
-        if (isInitial || (!query.trim() && category === 'All')) {
+        // Cache full catalog whenever fetching unfiltered list
+        if (!query.trim() && category === 'All') {
+          saveCachedCatalog(storeId, data);
           const uniqueCats = Array.from(new Set(data.map((p) => p.category))) as string[];
           setCategories(['All', ...uniqueCats]);
         }
       } catch (err: any) {
-        showToast('error', err.message || 'Failed to load products from server');
+        if (isNetworkFailure(err)) {
+          setIsOnline(false);
+          const cached = loadCachedCatalog(storeId);
+          setProducts(filterCachedProducts(cached, query, category));
+          const uniqueCats = Array.from(new Set(cached.map((p) => p.category)));
+          if (uniqueCats.length > 0) setCategories(['All', ...uniqueCats]);
+          setIsUsingCachedCatalog(true);
+          if (isInitial) {
+            showToast('warning', 'Offline mode active — loaded cached store catalog.');
+          }
+        } else {
+          showToast('error', err.message || 'Failed to load products from server');
+        }
       } finally {
         setIsLoadingCatalog(false);
         setIsSearching(false);
       }
     },
-    [showToast]
+    [storeId, showToast],
   );
 
   // Initial load
@@ -124,7 +187,7 @@ export const PosPage: React.FC = () => {
     fetchProducts('', 'All', true);
   }, [fetchProducts]);
 
-  // Debounced server search when search query or category changes
+  // Debounced server/local search when search query or category changes
   useEffect(() => {
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
 
@@ -137,11 +200,83 @@ export const PosPage: React.FC = () => {
     };
   }, [searchQuery, selectedCategory, fetchProducts]);
 
-  // Handle Barcode Lookups (from Hardware Wedge or Camera)
+  // Sync queued offline orders back to server
+  const syncOfflineOrders = useCallback(async () => {
+    const currentQueue = loadOfflineQueue(storeId);
+    if (currentQueue.length === 0 || !navigator.onLine || isSyncingQueue) return;
+
+    setIsSyncingQueue(true);
+    let syncedCount = 0;
+    const remaining: QueuedOfflineOrder[] = [];
+
+    for (const entry of currentQueue) {
+      try {
+        await api.checkout(entry.payload);
+        syncedCount += 1;
+      } catch (err: any) {
+        remaining.push({
+          ...entry,
+          status: isNetworkFailure(err) ? 'PENDING' : 'FAILED',
+          lastError: err.message || 'Failed to sync order',
+        });
+      }
+    }
+
+    saveOfflineQueue(storeId, remaining);
+    setOfflineQueue(remaining);
+    setIsSyncingQueue(false);
+
+    if (syncedCount > 0) {
+      showToast('success', `Synced ${syncedCount} offline sale(s) to cloud database.`);
+      fetchProducts(searchQuery, selectedCategory, false);
+    }
+    if (remaining.some((r) => r.status === 'FAILED')) {
+      showToast('error', 'Some offline orders failed validation — review in Sync Queue.');
+    }
+  }, [storeId, isSyncingQueue, showToast, fetchProducts, searchQuery, selectedCategory]);
+
+  // Listen to browser online / offline events
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      showToast('info', 'Internet connection restored. Refreshing catalog...');
+      fetchProducts(searchQuery, selectedCategory, false);
+      syncOfflineOrders();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setIsUsingCachedCatalog(true);
+      showToast('warning', 'Connection lost — switched to Offline POS Mode.');
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [fetchProducts, searchQuery, selectedCategory, showToast, syncOfflineOrders]);
+
+  // Handle Barcode Lookups (from Hardware Wedge or Camera) with Offline Fallback
   const handleBarcodeScan = async (scannedCode: string) => {
     try {
-      showToast('info', `Looking up barcode: ${scannedCode}...`);
-      const product = await api.getProductByBarcode(scannedCode);
+      let product: Product | undefined;
+
+      if (!navigator.onLine) {
+        product = findCachedByBarcode(loadCachedCatalog(storeId), scannedCode);
+      } else {
+        try {
+          product = await api.getProductByBarcode(scannedCode);
+        } catch (err: any) {
+          if (isNetworkFailure(err)) {
+            setIsOnline(false);
+            setIsUsingCachedCatalog(true);
+            product = findCachedByBarcode(loadCachedCatalog(storeId), scannedCode);
+          } else {
+            throw err;
+          }
+        }
+      }
 
       if (!product) {
         playScanBeep('error');
@@ -163,13 +298,12 @@ export const PosPage: React.FC = () => {
         playScanBeep('error');
         showToast('warning', result.reason || 'Cannot add more to cart');
       }
-    } catch (err: any) {
+    } catch {
       playScanBeep('error');
       showToast('error', `Barcode not registered: ${scannedCode}`);
     }
   };
 
-  // Hardware Scanner Listener (Active when no modal is blocking)
   const isAnyModalOpen =
     isPaymentOpen ||
     isCameraOpen ||
@@ -177,7 +311,8 @@ export const PosPage: React.FC = () => {
     !!discountModalItem ||
     isOrderDiscountOpen ||
     isHeldCartsOpen ||
-    isClearConfirmOpen;
+    isClearConfirmOpen ||
+    isQueueModalOpen;
 
   useBarcodeScanner({
     onScan: handleBarcodeScan,
@@ -207,6 +342,7 @@ export const PosPage: React.FC = () => {
         if (isOrderDiscountOpen) setIsOrderDiscountOpen(false);
         if (isHeldCartsOpen) setIsHeldCartsOpen(false);
         if (isClearConfirmOpen) setIsClearConfirmOpen(false);
+        if (isQueueModalOpen) setIsQueueModalOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -220,13 +356,52 @@ export const PosPage: React.FC = () => {
     isOrderDiscountOpen,
     isHeldCartsOpen,
     isClearConfirmOpen,
+    isQueueModalOpen,
     isAnyModalOpen,
   ]);
 
-  // Checkout submission to backend
+  const queueSaleOffline = (payments: PaymentItem[]) => {
+    if (!store || !user) return;
+    const queued = buildOfflineOrderRecord({
+      store,
+      user,
+      items,
+      orderDiscount,
+      payments,
+      subtotal,
+      grandTotal,
+    });
+
+    const updatedQueue = [...loadOfflineQueue(storeId), queued];
+    saveOfflineQueue(storeId, updatedQueue);
+    setOfflineQueue(updatedQueue);
+
+    // Deduct from local cached catalog immediately
+    const updatedCatalog = decrementCachedCatalogStock(storeId, queued.payload.items);
+    setProducts(filterCachedProducts(updatedCatalog, searchQuery, selectedCategory));
+
+    saveLastReceipt(storeId, queued.previewOrder);
+    setLastReceipt(queued.previewOrder);
+    setCompletedOrder(queued.previewOrder);
+    clearCart();
+    setIsPaymentOpen(false);
+    setIsReceiptOpen(true);
+    showToast(
+      'warning',
+      `Offline sale queued (${queued.receiptNumber}). Will sync automatically once online.`,
+    );
+  };
+
+  // Checkout submission to backend with automatic offline queuing fallback
   const handleCheckoutConfirm = async (payments: PaymentItem[]) => {
     setIsProcessingOrder(true);
     try {
+      if (!navigator.onLine) {
+        setIsOnline(false);
+        queueSaleOffline(payments);
+        return;
+      }
+
       const orderPayload = {
         items: items.map((i) => ({
           productId: i.product.id,
@@ -245,22 +420,29 @@ export const PosPage: React.FC = () => {
       };
 
       const completed = await api.checkout(orderPayload);
+      setIsOnline(true);
+      saveLastReceipt(storeId, completed);
+      setLastReceipt(completed);
       setCompletedOrder(completed);
       clearCart();
       setIsPaymentOpen(false);
       setIsReceiptOpen(true);
       showToast('success', `Order #${completed.receiptNumber} successfully created!`);
 
-      // Refresh stock counts in catalog
       fetchProducts(searchQuery, selectedCategory, false);
     } catch (err: any) {
+      if (isNetworkFailure(err)) {
+        setIsOnline(false);
+        setIsUsingCachedCatalog(true);
+        queueSaleOffline(payments);
+        return;
+      }
       throw err;
     } finally {
       setIsProcessingOrder(false);
     }
   };
 
-  // Hold & Recall handlers
   const handleParkSale = (label: string) => {
     const parked = parkCurrentCart(label);
     if (parked) {
@@ -271,12 +453,20 @@ export const PosPage: React.FC = () => {
 
   const handleRecallSale = (cart: HeldCart) => {
     if (items.length > 0) {
-      // Park current before resuming if cashier has unsaved items
-      parkCurrentCart(`Auto-parked on recall (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`);
+      parkCurrentCart(
+        `Auto-parked (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+      );
     }
     recallCart(cart.id);
     showToast('success', `Resumed sale "${cart.label}"`);
     setIsHeldCartsOpen(false);
+  };
+
+  const handleDiscardOfflineOrder = (id: string) => {
+    const updated = offlineQueue.filter((q) => q.id !== id);
+    saveOfflineQueue(storeId, updated);
+    setOfflineQueue(updated);
+    showToast('info', 'Removed entry from offline queue.');
   };
 
   return (
@@ -313,9 +503,9 @@ export const PosPage: React.FC = () => {
 
       {/* LEFT: Product Catalog & Fast Search Grid */}
       <div className="flex-1 flex flex-col border-r border-slate-800 overflow-hidden">
-        {/* Top Controls: Search + Scanner Trigger */}
-        <div className="p-4 border-b border-slate-800 bg-slate-900/60 flex items-center space-x-3">
-          <div className="relative flex-1">
+        {/* Top Controls: Search + Connectivity Status + Scanner Trigger */}
+        <div className="p-4 border-b border-slate-800 bg-slate-900/60 flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[220px]">
             {isSearching ? (
               <Loader2 className="w-5 h-5 absolute left-3.5 top-3 text-emerald-400 animate-spin" />
             ) : (
@@ -328,7 +518,6 @@ export const PosPage: React.FC = () => {
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && searchQuery.trim()) {
-                  // Direct barcode scan fallback from search box
                   handleBarcodeScan(searchQuery.trim());
                   setSearchQuery('');
                 }
@@ -350,6 +539,54 @@ export const PosPage: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Connectivity & Offline Sync Pill */}
+          <button
+            onClick={() => setIsQueueModalOpen(true)}
+            title={
+              isOnline && !isUsingCachedCatalog
+                ? 'Connected to cloud database'
+                : 'Offline Mode — view pending queue'
+            }
+            className={`flex items-center space-x-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors shrink-0 ${
+              !isOnline || isUsingCachedCatalog
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                : offlineQueue.length > 0
+                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                : 'bg-slate-800/80 border-slate-700 text-emerald-400'
+            }`}
+          >
+            {!isOnline || isUsingCachedCatalog ? (
+              <WifiOff className="w-4 h-4 text-amber-400" />
+            ) : isSyncingQueue ? (
+              <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+            ) : (
+              <Wifi className="w-4 h-4 text-emerald-400" />
+            )}
+            <span className="hidden xl:inline">
+              {!isOnline || isUsingCachedCatalog ? 'Offline Mode' : 'Online'}
+            </span>
+            {offlineQueue.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-mono text-[10px]">
+                {offlineQueue.length}
+              </span>
+            )}
+          </button>
+
+          {/* Reprint Last Receipt Button */}
+          {lastReceipt && (
+            <button
+              onClick={() => {
+                setCompletedOrder(lastReceipt);
+                setIsReceiptOpen(true);
+              }}
+              title={`Reprint receipt #${lastReceipt.receiptNumber}`}
+              className="flex items-center space-x-1.5 px-3 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl text-slate-200 text-xs font-semibold transition-colors shrink-0"
+            >
+              <Printer className="w-4 h-4 text-emerald-400" />
+              <span className="hidden md:inline">Reprint Last</span>
+            </button>
+          )}
 
           <button
             onClick={() => setIsCameraOpen(true)}
@@ -478,7 +715,6 @@ export const PosPage: React.FC = () => {
           </div>
 
           <div className="flex items-center space-x-2">
-            {/* Park / Hold Button */}
             <button
               onClick={() => setIsHeldCartsOpen(true)}
               title="Park current cart or view held sales"
@@ -538,7 +774,6 @@ export const PosPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center space-x-1">
-                    {/* Item Discount Trigger */}
                     <button
                       onClick={() => setDiscountModalItem(item)}
                       title="Apply item discount"
@@ -551,7 +786,6 @@ export const PosPage: React.FC = () => {
                       <Tag className="w-3.5 h-3.5" />
                     </button>
 
-                    {/* Delete Item */}
                     <button
                       onClick={() => removeItem(item.product.id)}
                       title="Remove item"
@@ -563,7 +797,6 @@ export const PosPage: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-between pt-1">
-                  {/* Stepper */}
                   <div className="flex items-center space-x-1 bg-slate-900 border border-slate-700 rounded-lg p-0.5">
                     <button
                       onClick={() => updateQuantity(item.product.id, item.quantity - 1)}
@@ -602,10 +835,10 @@ export const PosPage: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* Line Total */}
                   <div className="text-right">
                     <span className="text-sm font-bold font-mono text-emerald-400">
-                      {(item.product.sellingPrice * item.quantity - item.lineDiscount).toFixed(2)} {currency}
+                      {(item.product.sellingPrice * item.quantity - item.lineDiscount).toFixed(2)}{' '}
+                      {currency}
                     </span>
                   </div>
                 </div>
@@ -624,7 +857,6 @@ export const PosPage: React.FC = () => {
               </span>
             </div>
 
-            {/* Order-level discount row */}
             <div className="flex justify-between items-center">
               <button
                 onClick={() => setIsOrderDiscountOpen(true)}
@@ -648,14 +880,13 @@ export const PosPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Checkout Trigger */}
           <button
             disabled={items.length === 0}
             onClick={() => setIsPaymentOpen(true)}
             className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-600 text-white font-bold rounded-xl shadow-lg shadow-emerald-950/40 flex items-center justify-center space-x-2 transition-all text-base select-none"
           >
             <CheckCircle2 className="w-5 h-5" />
-            <span>Pay & Print</span>
+            <span>{!isOnline ? 'Queue Offline & Print' : 'Pay & Print'}</span>
             <span className="text-xs font-mono font-normal opacity-75 ml-1 bg-emerald-700/60 px-1.5 py-0.5 rounded border border-emerald-600/40">
               Space
             </span>
@@ -709,7 +940,7 @@ export const PosPage: React.FC = () => {
               'success',
               amount > 0
                 ? `Discount of ${amount.toFixed(2)} ${currency} applied to "${discountModalItem.product.name}"`
-                : `Discount removed from "${discountModalItem.product.name}"`
+                : `Discount removed from "${discountModalItem.product.name}"`,
             );
           }}
         />
@@ -728,7 +959,7 @@ export const PosPage: React.FC = () => {
               'success',
               amount > 0
                 ? `Order discount of ${amount.toFixed(2)} ${currency} applied`
-                : 'Order discount removed'
+                : 'Order discount removed',
             );
           }}
         />
@@ -748,6 +979,22 @@ export const PosPage: React.FC = () => {
         hasCurrentItems={items.length > 0}
         currentGrandTotal={grandTotal}
         currency={currency}
+      />
+
+      {/* Offline Sales Queue Modal */}
+      <OfflineQueueModal
+        isOpen={isQueueModalOpen}
+        onClose={() => setIsQueueModalOpen(false)}
+        queue={offlineQueue}
+        isOnline={isOnline}
+        isSyncing={isSyncingQueue}
+        currency={currency}
+        onSyncAll={syncOfflineOrders}
+        onDiscard={handleDiscardOfflineOrder}
+        onViewReceipt={(order) => {
+          setCompletedOrder(order);
+          setIsReceiptOpen(true);
+        }}
       />
 
       {/* Camera Scanner Modal */}

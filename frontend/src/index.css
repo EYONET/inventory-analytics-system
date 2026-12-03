@@ -25,16 +25,18 @@
 }
 
 /* -------------------------------------------------------------
-   Thermal Receipt Print Media Styles (58mm and 80mm format)
+   Thermal Receipt & QR Sticker Print Media Styles
 ------------------------------------------------------------- */
 @media print {
   body * {
     visibility: hidden;
   }
+
   #printable-receipt,
   #printable-receipt * {
     visibility: visible;
   }
+
   #printable-receipt {
     position: absolute;
     left: 0;
@@ -47,11 +49,22 @@
     font-family: 'Courier New', Courier, monospace;
     font-size: 11px;
     line-height: 1.25;
+    box-shadow: none !important;
+    border: none !important;
   }
+
+  #printable-receipt[data-paper='58mm'] {
+    width: 56mm;
+    padding: 2mm;
+    font-size: 9.5px;
+    line-height: 1.2;
+  }
+
   #printable-sticker-sheet,
   #printable-sticker-sheet * {
     visibility: visible;
   }
+
   #printable-sticker-sheet {
     position: absolute;
     left: 0;
@@ -61,6 +74,20 @@
     padding: 5mm;
     background: #ffffff !important;
     color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  #printable-sticker-sheet[data-layout='roll58'] {
+    width: 56mm;
+    padding: 2mm;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 3mm !important;
+  }
+
+  .qr-sticker-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
-
