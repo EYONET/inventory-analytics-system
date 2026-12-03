@@ -171,10 +171,14 @@ export const updateStaffSchema = z.object({
 export const activateTenantSchema = z.object({
   days: z.number().int().positive().optional(),
   subscriptionMonths: z.number().int().positive().optional(),
-  notes: z.string().optional(),
-  paymentReference: z.string().optional(),
+  notes: z.string().max(500).optional(),
+  paymentReference: z.string().trim().max(100).optional(),
   paymentMethod: z.enum(['CASH', 'TELEBIRR', 'CBE_BIRR', 'MPESA', 'CARD', 'STORE_CREDIT']).optional().default('TELEBIRR'),
-  amountPaid: z.number().positive().optional(),
+  amountPaid: z.number().positive('Payment amount must be greater than 0').optional(),
+});
+
+export const toggleTenantStatusSchema = z.object({
+  reason: z.string().trim().max(300).optional(),
 });
 
 // ─── Query Param Schemas ──────────────────────────────────────────────────────
@@ -204,4 +208,5 @@ export type VoidOrderInput = z.infer<typeof voidOrderSchema>;
 export type CreateStaffInput = z.infer<typeof createStaffSchema>;
 export type UpdateStaffInput = z.infer<typeof updateStaffSchema>;
 export type ActivateTenantInput = z.infer<typeof activateTenantSchema>;
+export type ToggleTenantStatusInput = z.infer<typeof toggleTenantStatusSchema>;
 

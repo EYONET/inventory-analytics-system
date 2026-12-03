@@ -1,29 +1,28 @@
 import { Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import { AuthenticatedRequest } from '../middleware/auth';
-import { AppError, NotFoundError } from '../utils/AppError';
-import { ActivateTenantInput } from '../schemas';
+import { NotFoundError } from '../utils/AppError';
+import { ActivateTenantInput, ToggleTenantStatusInput } from '../schemas';
 
 export const getPlatformStats = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const totalStores = await prisma.store.count();
-    const activeStores = await prisma.store.count({ where: { status: 'ACTIVE' } });
-    const trialStores = await prisma.store.count({ where: { status: 'TRIAL' } });
-    const suspendedStores = await prisma.store.count({ where: { status: 'SUSPENDED' } });
-
-    const totalCashiers = await prisma.user.count({ where: { role: 'CASHIER' } });
-
-    // Platform-wide GMV (Gross Merchandise Volume)
-    const allOrders = await prisma.salesOrder.aggregate({
-      _sum: { grandTotal: true },
-      _count: { id: true },
-    });
-
-    // Total subscription revenue collected
-    const subRevenue = await prisma.subscription.aggregate({
-      where: { status: 'APPROVED' },
-      _sum: { amount: true },
-    });
+    const [totalStores, activeStores, trialStores, suspendedStores, totalCashiers, allOrders, subRevenue] =
+      await Promise.all([
+        prisma.store.count(),
+        prisma.store.count({ where: { status: 'ACTIVE' } }),
+        prisma.store.count({ where: { status: 'TRIAL' } }),
+        prisma.store.count({ where: { status: 'SUSPENDED' } }),
+        prisma.user.count({ where: { role: 'CASHIER', isActive: true } }),
+        prisma.salesOrder.aggregate({
+          where: { status: 'COMPLETED' },
+          _sum: { grandTotal: true },
+          _count: { id: true },
+        }),
+        prisma.subscription.aggregate({
+          where: { status: 'APPROVED' },
+          _sum: { amount: true },
+        }),
+      ]);
 
     res.json({
       success: true,
@@ -43,6 +42,63 @@ export const getPlatformStats = async (req: AuthenticatedRequest, res: Response,
   }
 };
 
+export const getPlatformRevenueTrends = async (
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const months = Math.min(parseInt((req.query.months as string) || '6', 10), 12);
+    const now = new Date();
+    const startDate = new Date(now.getFullYear(), now.getMonth() - (months - 1), 1);
+
+    const [subscriptions, orders] = await Promise.all([
+      prisma.subscription.findMany({
+        where: {
+          status: 'APPROVED',
+          createdAt: { gte: startDate },
+        },
+        select: { amount: true, createdAt: true },
+      }),
+      prisma.salesOrder.findMany({
+        where: {
+          status: 'COMPLETED',
+          createdAt: { gte: startDate },
+        },
+        select: { grandTotal: true, createdAt: true },
+      }),
+    ]);
+
+    const monthBuckets: Record<string, { month: string; label: string; subscriptionRevenue: number; gmv: number; renewals: number }> = {};
+
+    for (let i = 0; i < months; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - (months - 1 - i), 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleString('en-US', { month: 'short', year: '2-digit' });
+      monthBuckets[key] = { month: key, label, subscriptionRevenue: 0, gmv: 0, renewals: 0 };
+    }
+
+    for (const sub of subscriptions) {
+      const key = `${sub.createdAt.getFullYear()}-${String(sub.createdAt.getMonth() + 1).padStart(2, '0')}`;
+      if (monthBuckets[key]) {
+        monthBuckets[key].subscriptionRevenue += sub.amount;
+        monthBuckets[key].renewals += 1;
+      }
+    }
+
+    for (const ord of orders) {
+      const key = `${ord.createdAt.getFullYear()}-${String(ord.createdAt.getMonth() + 1).padStart(2, '0')}`;
+      if (monthBuckets[key]) {
+        monthBuckets[key].gmv += ord.grandTotal;
+      }
+    }
+
+    res.json({ success: true, data: Object.values(monthBuckets) });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const getAllTenants = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { search, status } = req.query;
@@ -52,11 +108,12 @@ export const getAllTenants = async (req: AuthenticatedRequest, res: Response, ne
       where.status = status;
     }
 
-    if (search && typeof search === 'string') {
+    if (search && typeof search === 'string' && search.trim()) {
+      const q = search.trim();
       where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { slug: { contains: search, mode: 'insensitive' } },
-        { phone: { contains: search, mode: 'insensitive' } },
+        { name: { contains: q, mode: 'insensitive' } },
+        { slug: { contains: q, mode: 'insensitive' } },
+        { phone: { contains: q, mode: 'insensitive' } },
       ];
     }
 
@@ -71,10 +128,81 @@ export const getAllTenants = async (req: AuthenticatedRequest, res: Response, ne
             salesOrders: true,
           },
         },
+        subscriptions: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: {
+            amount: true,
+            paymentMethod: true,
+            paymentReference: true,
+            createdAt: true,
+          },
+        },
       },
     });
 
     res.json({ success: true, data: stores });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getTenantDetails = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const id = req.params.id as string;
+
+    const store = await prisma.store.findUnique({
+      where: { id },
+      include: {
+        _count: {
+          select: {
+            users: true,
+            products: true,
+            salesOrders: true,
+          },
+        },
+        users: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            role: true,
+            isActive: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        },
+        subscriptions: {
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+        },
+        auditLogs: {
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+          include: {
+            user: { select: { name: true, email: true } },
+          },
+        },
+      },
+    });
+
+    if (!store) throw NotFoundError('Store tenant');
+
+    const gmvAggregate = await prisma.salesOrder.aggregate({
+      where: { storeId: id, status: 'COMPLETED' },
+      _sum: { grandTotal: true },
+      _count: { id: true },
+    });
+
+    res.json({
+      success: true,
+      data: {
+        ...store,
+        completedGMV: gmvAggregate._sum.grandTotal || 0,
+        completedOrdersCount: gmvAggregate._count.id || 0,
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -90,9 +218,16 @@ export const activateTenant = async (req: AuthenticatedRequest, res: Response, n
     if (!store) throw NotFoundError('Store tenant');
 
     const durationDays = days || (subscriptionMonths ? subscriptionMonths * 30 : 30);
-    const feeAmount = amountPaid || (subscriptionMonths ? subscriptionMonths * 800.0 : 800.0);
+    const feeAmount = amountPaid ?? (subscriptionMonths ? subscriptionMonths * 800.0 : 800.0);
+    const billingCycle = durationDays >= 360 ? 'ANNUAL' : 'MONTHLY';
 
-    const expiresAt = new Date();
+    // Extend from current expiration if still in the future, otherwise start from today
+    const now = new Date();
+    const baseDate =
+      store.subscriptionExpiresAt && store.subscriptionExpiresAt > now
+        ? new Date(store.subscriptionExpiresAt)
+        : now;
+    const expiresAt = new Date(baseDate);
     expiresAt.setDate(expiresAt.getDate() + durationDays);
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -104,17 +239,36 @@ export const activateTenant = async (req: AuthenticatedRequest, res: Response, n
         },
       });
 
-      // Record approved subscription entry
       await tx.subscription.create({
         data: {
           storeId: id,
           amount: feeAmount,
-          billingCycle: 'MONTHLY',
+          billingCycle,
           paymentMethod: paymentMethod || 'TELEBIRR',
+          paymentReference: paymentReference || undefined,
           status: 'APPROVED',
-          periodStart: new Date(),
+          periodStart: baseDate,
           periodEnd: expiresAt,
-          notes: notes || `Activated for ${durationDays} days. Ref: ${paymentReference || 'N/A'}`,
+          notes:
+            notes ||
+            `Subscription activated for ${durationDays} days via ${paymentMethod || 'TELEBIRR'}`,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          storeId: id,
+          userId: req.user?.id,
+          action: 'TENANT_SUBSCRIPTION_ACTIVATED',
+          entityType: 'Store',
+          entityId: id,
+          payloadJson: JSON.stringify({
+            durationDays,
+            amountPaid: feeAmount,
+            paymentMethod: paymentMethod || 'TELEBIRR',
+            paymentReference: paymentReference || null,
+            expiresAt: expiresAt.toISOString(),
+          }),
         },
       });
 
@@ -123,7 +277,7 @@ export const activateTenant = async (req: AuthenticatedRequest, res: Response, n
 
     res.json({
       success: true,
-      message: `Store "${store.name}" successfully activated for ${durationDays} days.`,
+      message: `Store "${store.name}" activated for ${durationDays} days (until ${expiresAt.toLocaleDateString()}).`,
       data: updated,
     });
   } catch (err) {
@@ -134,14 +288,35 @@ export const activateTenant = async (req: AuthenticatedRequest, res: Response, n
 export const toggleTenantStatus = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const id = req.params.id as string;
+    const { reason } = (req.body || {}) as ToggleTenantStatusInput;
     const store = await prisma.store.findUnique({ where: { id } });
 
     if (!store) throw NotFoundError('Store');
 
     const newStatus = store.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
-    const updated = await prisma.store.update({
-      where: { id },
-      data: { status: newStatus },
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const s = await tx.store.update({
+        where: { id },
+        data: { status: newStatus },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          storeId: id,
+          userId: req.user?.id,
+          action: newStatus === 'SUSPENDED' ? 'TENANT_SUSPENDED' : 'TENANT_REACTIVATED',
+          entityType: 'Store',
+          entityId: id,
+          payloadJson: JSON.stringify({
+            previousStatus: store.status,
+            newStatus,
+            reason: reason || null,
+          }),
+        },
+      });
+
+      return s;
     });
 
     res.json({

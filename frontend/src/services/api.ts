@@ -165,20 +165,34 @@ export const api = {
 
   // Super Admin
   getPlatformStats: () => request<any>('/super-admin/stats'),
+  getPlatformRevenueTrends: (months = 6) =>
+    request<any[]>(`/super-admin/revenue-trends?months=${months}`),
   getAllTenants: (params?: { search?: string; status?: string }) => {
     const query = new URLSearchParams();
     if (params?.search) query.append('search', params.search);
     if (params?.status) query.append('status', params.status);
     return request<any[]>(`/super-admin/tenants?${query.toString()}`);
   },
-  activateTenant: (id: string, data?: { days?: number; notes?: string }) =>
+  getTenantDetails: (id: string) => request<any>(`/super-admin/tenants/${id}`),
+  activateTenant: (
+    id: string,
+    data?: {
+      days?: number;
+      subscriptionMonths?: number;
+      paymentMethod?: 'CASH' | 'TELEBIRR' | 'CBE_BIRR' | 'MPESA' | 'CARD' | 'STORE_CREDIT';
+      paymentReference?: string;
+      amountPaid?: number;
+      notes?: string;
+    },
+  ) =>
     request<any>(`/super-admin/tenants/${id}/activate`, {
       method: 'POST',
       body: JSON.stringify(data || {}),
     }),
-  toggleTenantStatus: (id: string) =>
+  toggleTenantStatus: (id: string, reason?: string) =>
     request<any>(`/super-admin/tenants/${id}/toggle-status`, {
       method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
     }),
 };
 

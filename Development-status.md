@@ -87,6 +87,10 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-12-04:** Completed **Module 4E: Super Admin SaaS Portal Upgrades**:
+  - Upgraded `superAdmin.controller.ts` with `getTenantDetails` (`GET /api/super-admin/tenants/:id`), `getPlatformRevenueTrends` (`GET /api/super-admin/revenue-trends`), early-renewal expiry extension, `paymentReference` persistence, and `AuditLog` tracking on subscription activation & store status changes.
+  - Filtered `getPlatformStats` GMV calculation to `COMPLETED` orders only (excluding voided receipts).
+  - Upgraded `SuperAdminPage.tsx` with a 6-month Subscription Revenue (MRR) & GMV Bar Chart (`recharts`), interactive Payment Verification & Activation Modal (Telebirr/CBE Birr/M-Pesa/Cash + custom plans), Suspend/Reactivate confirmation modal with audit reason, and Store Detail Drill-Down modal (GMV, team roster, billing ledger, audit logs).
 * **2026-12-04:** Completed **Module 4C: Staff Management & Role Permissions**:
   - Fixed `toggleStaffActive` HTTP method mismatch in `frontend/src/services/api.ts` (`PUT` -> `PATCH` matching `staff.routes.ts`).
   - Enhanced `createStaffSchema` & `updateStaffSchema` to safely handle optional/blank phone numbers, role updates, and optional password resets.
