@@ -133,25 +133,36 @@ export const voidOrderSchema = z.object({
 
 // ─── Staff ───────────────────────────────────────────────────────────────────
 
+const optionalPhoneSchema = z
+  .string()
+  .trim()
+  .optional()
+  .transform((val) => (val === '' ? undefined : val))
+  .refine((val) => !val || /^\+?[0-9\s\-()]{7,15}$/.test(val), 'Invalid phone number format');
+
 export const createStaffSchema = z.object({
-  name: z.string().min(2, 'Name must be at least 2 characters').max(100),
-  email: z.string().email('Please enter a valid email address'),
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100),
+  email: z.string().trim().toLowerCase().email('Please enter a valid email address'),
   password: z.string().min(6, 'Password must be at least 6 characters').max(100),
   role: z.enum(['STORE_ADMIN', 'CASHIER'], {
     errorMap: () => ({ message: 'Role must be STORE_ADMIN or CASHIER' }),
   }),
-  phone: z
-    .string()
-    .regex(/^\+?[0-9\s\-()]{7,15}$/, 'Invalid phone number format')
-    .optional(),
+  phone: optionalPhoneSchema,
 });
 
 export const updateStaffSchema = z.object({
-  name: z.string().min(2).max(100).optional(),
-  phone: z
-    .string()
-    .regex(/^\+?[0-9\s\-()]{7,15}$/, 'Invalid phone number')
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100).optional(),
+  phone: optionalPhoneSchema,
+  role: z
+    .enum(['STORE_ADMIN', 'CASHIER'], {
+      errorMap: () => ({ message: 'Role must be STORE_ADMIN or CASHIER' }),
+    })
     .optional(),
+  password: z
+    .string()
+    .optional()
+    .transform((val) => (val === '' ? undefined : val))
+    .refine((val) => !val || val.length >= 6, 'Password must be at least 6 characters'),
   isActive: z.boolean().optional(),
 });
 

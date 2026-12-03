@@ -87,6 +87,12 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-12-04:** Completed **Module 4C: Staff Management & Role Permissions**:
+  - Fixed `toggleStaffActive` HTTP method mismatch in `frontend/src/services/api.ts` (`PUT` -> `PATCH` matching `staff.routes.ts`).
+  - Enhanced `createStaffSchema` & `updateStaffSchema` to safely handle optional/blank phone numbers, role updates, and optional password resets.
+  - Added self-modification guards in `staff.controller.ts` preventing Store Admins from accidentally deactivating or demoting their own logged-in account.
+  - Enriched `GET /api/staff` with single-query `groupBy` sales telemetry (`ordersCount`, `totalRevenue`, `averageTicket`) per staff member.
+  - Upgraded `StaffPage.tsx` with team summary KPIs, search & role filtering, per-cashier revenue cards, temporary password generator + copy button, and Edit/Reset Password modal.
 * **2026-11-22:** Completed **Module 4B: Product Master Management & Bulk CSV Onboarding**:
   - Built backend bulk product import endpoint (`POST /api/products/bulk-import`) with batch collision skipping (SKU/barcode) and atomic `StockMovement` creation.
   - Implemented `CsvImportModal` supporting direct file upload (.csv/.txt), drag & drop, text paste, live preview with error highlighting, and CSV template download.

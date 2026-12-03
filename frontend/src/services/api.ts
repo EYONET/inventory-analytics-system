@@ -153,9 +153,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  updateStaff: (id: string, data: any) =>
+    request<any>(`/staff/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
   toggleStaffActive: (id: string) =>
     request<any>(`/staff/${id}/toggle`, {
-      method: 'PUT',
+      method: 'PATCH',
     }),
 
   // Super Admin
