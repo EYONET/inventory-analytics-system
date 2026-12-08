@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import { SalesOrder } from '../types';
@@ -12,10 +12,20 @@ import {
   Ban,
   AlertTriangle,
   CheckCircle,
-  Filter,
   X,
   Loader2,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
 } from 'lucide-react';
+
+interface OrdersMeta {
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+  totalGrossRevenue: number;
+}
 
 export const ReceiptsPage: React.FC = () => {
   const { store, user } = useAuth();
@@ -23,8 +33,24 @@ export const ReceiptsPage: React.FC = () => {
   const isStoreAdmin = user?.role === 'STORE_ADMIN' || user?.role === 'SUPER_ADMIN';
 
   const [orders, setOrders] = useState<SalesOrder[]>([]);
+  const [meta, setMeta] = useState<OrdersMeta>({
+    total: 0,
+    page: 1,
+    limit: 25,
+    pages: 1,
+    totalGrossRevenue: 0,
+  });
+
+  // Filters
   const [searchReceipt, setSearchReceipt] = useState('');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('ALL');
+  const [selectedCashierId, setSelectedCashierId] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [staffList, setStaffList] = useState<Array<{ id: string; name: string }>>([]);
+
   const [selectedOrder, setSelectedOrder] = useState<SalesOrder | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -34,31 +60,63 @@ export const ReceiptsPage: React.FC = () => {
   const [voidReason, setVoidReason] = useState('');
   const [isSubmittingVoid, setIsSubmittingVoid] = useState(false);
   const [voidError, setVoidError] = useState<string | null>(null);
-  const [notification, setNotification] = useState<string | null>(null);
+  const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  const loadOrders = async () => {
-    setIsLoading(true);
-    try {
-      const data = await api.getOrders({
-        search: searchReceipt || undefined,
-        status: selectedStatus !== 'ALL' ? selectedStatus : undefined,
-        limit: 50,
-      });
-      setOrders(data);
-    } catch (err: any) {
-      console.error(err);
-    } finally {
-      setIsLoading(false);
-    }
+  const showNotice = (type: 'success' | 'error', message: string) => {
+    setNotification({ type, message });
+    setTimeout(() => setNotification(null), 4000);
   };
 
   useEffect(() => {
-    loadOrders();
-  }, [selectedStatus]);
+    if (!isStoreAdmin) return;
+    api
+      .getStaff()
+      .then((list) => setStaffList(list.map((s) => ({ id: s.id, name: s.name }))))
+      .catch(() => {});
+  }, [isStoreAdmin]);
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
+  const loadOrders = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const res = await api.getOrdersPaginated({
+        search: searchReceipt.trim() || undefined,
+        status: selectedStatus !== 'ALL' ? selectedStatus : undefined,
+        paymentMethod: selectedPaymentMethod !== 'ALL' ? selectedPaymentMethod : undefined,
+        cashierId: selectedCashierId || undefined,
+        from: fromDate || undefined,
+        to: toDate || undefined,
+        page,
+        limit: 25,
+      });
+      setOrders(res.data);
+      if (res.meta) {
+        setMeta(res.meta);
+      }
+    } catch (err: any) {
+      showNotice('error', err.message || 'Failed to load orders');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [searchReceipt, selectedStatus, selectedPaymentMethod, selectedCashierId, fromDate, toDate, page]);
+
+  useEffect(() => {
     loadOrders();
+  }, [loadOrders]);
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPage(1);
+    loadOrders();
+  };
+
+  const handleResetFilters = () => {
+    setSearchReceipt('');
+    setSelectedStatus('ALL');
+    setSelectedPaymentMethod('ALL');
+    setSelectedCashierId('');
+    setFromDate('');
+    setToDate('');
+    setPage(1);
   };
 
   const handleViewReceipt = async (orderId: string) => {
@@ -67,7 +125,7 @@ export const ReceiptsPage: React.FC = () => {
       setSelectedOrder(full);
       setIsReceiptModalOpen(true);
     } catch (err: any) {
-      alert(err.message || 'Failed to load receipt');
+      showNotice('error', err.message || 'Failed to load receipt');
     }
   };
 
@@ -83,11 +141,13 @@ export const ReceiptsPage: React.FC = () => {
     setVoidError(null);
     try {
       await api.voidOrder(voidingOrder.id, voidReason);
-      setNotification(`Order #${voidingOrder.receiptNumber} successfully voided. Stock returned to inventory.`);
+      showNotice(
+        'success',
+        `Order #${voidingOrder.receiptNumber} successfully voided. Stock returned to inventory.`,
+      );
       setVoidingOrder(null);
       setVoidReason('');
       loadOrders();
-      setTimeout(() => setNotification(null), 4000);
     } catch (err: any) {
       setVoidError(err.message || 'Failed to void order');
     } finally {
@@ -96,13 +156,23 @@ export const ReceiptsPage: React.FC = () => {
   };
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6">
-      {/* Notification Toast */}
+    <div className="p-6 max-w-7xl mx-auto space-y-6 animate-in fade-in duration-150">
+      {/* Notification Banner */}
       {notification && (
-        <div className="p-4 bg-emerald-950/90 border border-emerald-700 text-emerald-200 rounded-xl text-xs font-semibold flex items-center justify-between shadow-lg">
+        <div
+          className={`p-4 border rounded-xl text-xs font-semibold flex items-center justify-between shadow-lg ${
+            notification.type === 'success'
+              ? 'bg-emerald-950/90 border-emerald-700 text-emerald-200'
+              : 'bg-rose-950/90 border-rose-700 text-rose-200'
+          }`}
+        >
           <div className="flex items-center space-x-2">
-            <CheckCircle className="w-4 h-4 text-emerald-400" />
-            <span>{notification}</span>
+            {notification.type === 'success' ? (
+              <CheckCircle className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-400" />
+            )}
+            <span>{notification.message}</span>
           </div>
           <button onClick={() => setNotification(null)} className="text-slate-400 hover:text-white">
             <X className="w-4 h-4" />
@@ -115,42 +185,160 @@ export const ReceiptsPage: React.FC = () => {
         <div>
           <div className="flex items-center space-x-2 text-emerald-400">
             <Receipt className="w-6 h-6" />
-            <h1 className="text-2xl font-bold text-white tracking-tight">Receipts & Sales Ledger</h1>
+            <h1 className="text-2xl font-black text-white tracking-tight">
+              Receipts & Sales Ledger
+            </h1>
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            Browse, reprint, or void transactions for {store?.name}.
+            Filter by date, cashier, or payment method, reprint thermal receipts, or void sales for{' '}
+            {store?.name}.
           </p>
         </div>
 
-        <div className="flex items-center space-x-3">
+        {/* Summary Pill */}
+        <div className="flex items-center space-x-4 bg-slate-900 border border-slate-800 rounded-2xl px-4 py-2.5 text-xs">
+          <div>
+            <span className="text-slate-400 block text-[10px] uppercase font-bold">
+              Matching Receipts
+            </span>
+            <span className="font-mono font-bold text-white text-sm">{meta.total}</span>
+          </div>
+          <span className="text-slate-700">|</span>
+          <div>
+            <span className="text-slate-400 block text-[10px] uppercase font-bold">
+              Filtered Total
+            </span>
+            <span className="font-mono font-bold text-emerald-400 text-sm">
+              {meta.totalGrossRevenue.toFixed(2)} {currency}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Filters Toolbar */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           {/* Status Filter */}
-          <div className="flex items-center bg-slate-800 border border-slate-700 rounded-xl p-0.5">
+          <div className="flex items-center bg-slate-950 border border-slate-800 rounded-xl p-0.5">
             {['ALL', 'COMPLETED', 'VOID'].map((st) => (
               <button
                 key={st}
-                onClick={() => setSelectedStatus(st)}
+                onClick={() => {
+                  setSelectedStatus(st);
+                  setPage(1);
+                }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   selectedStatus === st
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                {st === 'ALL' ? 'All' : st}
+                {st === 'ALL' ? 'All Status' : st}
               </button>
             ))}
           </div>
 
           {/* Search Bar */}
-          <form onSubmit={handleSearch} className="relative w-full sm:w-64">
+          <form onSubmit={handleSearchSubmit} className="relative flex-1 min-w-[220px] max-w-xs">
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
             <input
               type="text"
               value={searchReceipt}
-              onChange={(e) => setSearchReceipt(e.target.value)}
-              placeholder="Search receipt #..."
-              className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+              onChange={(e) => {
+                setSearchReceipt(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search receipt # or note..."
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
             />
           </form>
+        </div>
+
+        {/* Secondary Filters Row: Date From / Date To / Cashier / Payment Method */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2.5 pt-1">
+          <div>
+            <label className="block text-[10px] font-semibold text-slate-400 uppercase mb-1">
+              From Date
+            </label>
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setPage(1);
+              }}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold text-slate-400 uppercase mb-1">
+              To Date
+            </label>
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => {
+                setToDate(e.target.value);
+                setPage(1);
+              }}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-semibold text-slate-400 uppercase mb-1">
+              Payment Method
+            </label>
+            <select
+              value={selectedPaymentMethod}
+              onChange={(e) => {
+                setSelectedPaymentMethod(e.target.value);
+                setPage(1);
+              }}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+            >
+              <option value="ALL">All Methods</option>
+              <option value="CASH">Cash</option>
+              <option value="TELEBIRR">Telebirr</option>
+              <option value="CBE_BIRR">CBE Birr</option>
+              <option value="MPESA">M-Pesa</option>
+              <option value="CARD">Card</option>
+            </select>
+          </div>
+
+          {isStoreAdmin && (
+            <div>
+              <label className="block text-[10px] font-semibold text-slate-400 uppercase mb-1">
+                Cashier / Staff
+              </label>
+              <select
+                value={selectedCashierId}
+                onChange={(e) => {
+                  setSelectedCashierId(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+              >
+                <option value="">All Staff</option>
+                {staffList.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-end">
+            <button
+              onClick={handleResetFilters}
+              className="w-full py-1.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl transition-colors flex items-center justify-center space-x-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Filters</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -164,6 +352,7 @@ export const ReceiptsPage: React.FC = () => {
                 <th className="py-3 px-4">STATUS</th>
                 <th className="py-3 px-4">DATE & TIME</th>
                 <th className="py-3 px-4">CASHIER</th>
+                <th className="py-3 px-4">PAYMENT</th>
                 <th className="py-3 px-4 text-center">ITEMS</th>
                 <th className="py-3 px-4 text-right">TOTAL PAID</th>
                 <th className="py-3 px-4 text-right">ACTIONS</th>
@@ -172,14 +361,14 @@ export const ReceiptsPage: React.FC = () => {
             <tbody className="divide-y divide-slate-800">
               {isLoading ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-500">
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
                     <Loader2 className="w-6 h-6 animate-spin mx-auto text-emerald-400 mb-2" />
                     <span>Loading transactions...</span>
                   </td>
                 </tr>
               ) : orders.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-500">
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
                     No transactions found for the selected criteria.
                   </td>
                 </tr>
@@ -212,6 +401,18 @@ export const ReceiptsPage: React.FC = () => {
                         <span>{o.cashier?.name || 'Staff'}</span>
                       </div>
                     </td>
+                    <td className="py-3.5 px-4">
+                      <div className="flex flex-wrap gap-1">
+                        {o.payments?.map((p) => (
+                          <span
+                            key={p.id}
+                            className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]"
+                          >
+                            {p.paymentMethod}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
                     <td className="py-3.5 px-4 text-center font-mono text-slate-300">
                       {o.items?.reduce((sum, it) => sum + it.quantity, 0) || 0} pcs
                     </td>
@@ -228,7 +429,6 @@ export const ReceiptsPage: React.FC = () => {
                           <span>Receipt</span>
                         </button>
 
-                        {/* Void button for Store Admins */}
                         {isStoreAdmin && o.status === 'COMPLETED' && (
                           <button
                             onClick={() => {
@@ -251,6 +451,32 @@ export const ReceiptsPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Controls */}
+        <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs text-slate-400">
+          <span>
+            Showing page <strong className="text-white font-mono">{meta.page}</strong> of{' '}
+            <strong className="text-white font-mono">{meta.pages}</strong> ({meta.total} total)
+          </span>
+          <div className="flex items-center space-x-2">
+            <button
+              disabled={page <= 1 || isLoading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="flex items-center space-x-1 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 rounded-lg font-semibold transition-colors"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Prev</span>
+            </button>
+            <button
+              disabled={page >= meta.pages || isLoading}
+              onClick={() => setPage((p) => Math.min(meta.pages, p + 1))}
+              className="flex items-center space-x-1 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 rounded-lg font-semibold transition-colors"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Void Confirmation Modal */}
@@ -261,12 +487,16 @@ export const ReceiptsPage: React.FC = () => {
               <AlertTriangle className="w-6 h-6 shrink-0" />
               <div>
                 <h3 className="font-bold text-base text-white">Void Order #{voidingOrder.receiptNumber}?</h3>
-                <p className="text-xs text-slate-400">Amount: {voidingOrder.grandTotal.toFixed(2)} {currency}</p>
+                <p className="text-xs text-slate-400">
+                  Amount: {voidingOrder.grandTotal.toFixed(2)} {currency}
+                </p>
               </div>
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              Cancelling this sale will mark the receipt as <span className="text-rose-400 font-bold">VOID</span> and automatically restore all items back into store inventory ledger.
+              Cancelling this sale will mark the receipt as{' '}
+              <span className="text-rose-400 font-bold">VOID</span> and automatically restore all
+              items back into store inventory ledger.
             </p>
 
             {voidError && (
@@ -305,7 +535,11 @@ export const ReceiptsPage: React.FC = () => {
                   disabled={isSubmittingVoid}
                   className="py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-xl shadow-md transition-colors flex items-center justify-center space-x-1"
                 >
-                  {isSubmittingVoid ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Confirm Void</span>}
+                  {isSubmittingVoid ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <span>Confirm Void</span>
+                  )}
                 </button>
               </div>
             </form>

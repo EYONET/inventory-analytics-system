@@ -37,6 +37,13 @@ export const AdminDashboardPage: React.FC = () => {
   const currency = store?.currency || 'ETB';
 
   const [selectedDays, setSelectedDays] = useState<number>(7);
+  const [useCustomRange, setUseCustomRange] = useState<boolean>(false);
+  const [customFrom, setCustomFrom] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 13);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customTo, setCustomTo] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [kpis, setKpis] = useState<DashboardKPIs | null>(null);
   const [trends, setTrends] = useState<any[]>([]);
   const [topProducts, setTopProducts] = useState<any[]>([]);
@@ -55,14 +62,15 @@ export const AdminDashboardPage: React.FC = () => {
   const loadDashboardData = async (days = selectedDays) => {
     setIsRefreshing(true);
     try {
+      const range = useCustomRange && customFrom && customTo ? { from: customFrom, to: customTo } : undefined;
       const [kpisData, trendsData, topProductsData, lowStockData, deadStockData, staffData] =
         await Promise.all([
-          api.getDashboardKPIs(days === 1 ? 1 : days),
-          api.getSalesTrends(days === 1 ? 7 : days),
-          api.getTopProducts(days === 1 ? 7 : days, 8),
+          api.getDashboardKPIs(days === 1 ? 1 : days, range),
+          api.getSalesTrends(days === 1 ? 7 : days, range),
+          api.getTopProducts(days === 1 ? 7 : days, 8, range),
           api.getLowStockItems(),
           api.getDeadStockItems(30),
-          api.getStaffPerformance(),
+          api.getStaffPerformance(range ? range : { days: days === 1 ? 30 : days }),
         ]);
       setKpis(kpisData);
       setTrends(trendsData);
@@ -80,7 +88,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   useEffect(() => {
     loadDashboardData(selectedDays);
-  }, [selectedDays]);
+  }, [selectedDays, useCustomRange, customFrom, customTo]);
 
   const handleRestockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,8 +146,13 @@ export const AdminDashboardPage: React.FC = () => {
     );
   }
 
-  const periodLabel =
-    selectedDays === 1 ? "Today's" : selectedDays === 7 ? 'Last 7 Days' : 'Last 30 Days';
+  const periodLabel = useCustomRange
+    ? `${customFrom} → ${customTo}`
+    : selectedDays === 1
+    ? "Today's"
+    : selectedDays === 7
+    ? 'Last 7 Days'
+    : 'Last 30 Days';
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6 animate-in fade-in duration-200">
@@ -167,9 +180,12 @@ export const AdminDashboardPage: React.FC = () => {
             ].map((tab) => (
               <button
                 key={tab.days}
-                onClick={() => setSelectedDays(tab.days)}
+                onClick={() => {
+                  setUseCustomRange(false);
+                  setSelectedDays(tab.days);
+                }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  selectedDays === tab.days
+                  !useCustomRange && selectedDays === tab.days
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-white'
                 }`}
@@ -177,7 +193,36 @@ export const AdminDashboardPage: React.FC = () => {
                 {tab.label}
               </button>
             ))}
+            <button
+              onClick={() => setUseCustomRange(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center space-x-1 ${
+                useCustomRange
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Calendar className="w-3 h-3" />
+              <span>Custom</span>
+            </button>
           </div>
+
+          {useCustomRange && (
+            <div className="flex items-center space-x-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1 text-xs font-mono">
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                className="bg-transparent text-white focus:outline-none text-[11px]"
+              />
+              <span className="text-slate-500">→</span>
+              <input
+                type="date"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                className="bg-transparent text-white focus:outline-none text-[11px]"
+              />
+            </div>
+          )}
 
           {/* Export CSV Button */}
           <button

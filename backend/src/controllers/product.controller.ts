@@ -7,6 +7,7 @@ import {
   UpdateProductInput,
   AdjustStockInput,
   BulkImportInput,
+  RenameCategoryInput,
 } from '../schemas';
 
 export const getProducts = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
@@ -14,30 +15,57 @@ export const getProducts = async (req: AuthenticatedRequest, res: Response, next
     const storeId = req.storeId;
     if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    const { category, search, activeOnly } = req.query;
+    const { category, search, activeOnly, cursor, limit, stockStatus } = req.query;
 
     const where: any = { storeId };
     if (activeOnly !== 'false') where.isActive = true;
     if (category && typeof category === 'string' && category !== 'All') {
       where.category = category;
     }
-    if (search && typeof search === 'string') {
+    if (stockStatus === 'OUT') {
+      where.currentStock = { lte: 0 };
+    }
+    if (search && typeof search === 'string' && search.trim()) {
+      const q = search.trim();
       where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { sku: { contains: search, mode: 'insensitive' } },
-        { barcode: { contains: search, mode: 'insensitive' } },
+        { name: { contains: q, mode: 'insensitive' } },
+        { sku: { contains: q, mode: 'insensitive' } },
+        { barcode: { contains: q, mode: 'insensitive' } },
       ];
     }
 
+    const parsedLimit = limit ? Math.min(Math.max(parseInt(limit as string, 10) || 50, 1), 200) : undefined;
+
     const products = await prisma.product.findMany({
       where,
-      orderBy: { name: 'asc' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      ...(parsedLimit ? { take: parsedLimit + 1 } : {}),
+      ...(cursor && typeof cursor === 'string' ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
+
+    let hasMore = false;
+    let nextCursor: string | null = null;
+    let slice = products;
+
+    if (parsedLimit && products.length > parsedLimit) {
+      hasMore = true;
+      slice = products.slice(0, parsedLimit);
+      nextCursor = slice[slice.length - 1]?.id || null;
+    }
+
+    const finalProducts =
+      stockStatus === 'LOW'
+        ? slice.filter((p) => p.currentStock > 0 && p.currentStock <= p.lowStockThreshold)
+        : slice;
 
     res.json({
       success: true,
-      data: sanitizeProductData(products, req.user?.role),
-      meta: { count: products.length },
+      data: sanitizeProductData(finalProducts, req.user?.role),
+      meta: {
+        count: finalProducts.length,
+        hasMore,
+        nextCursor,
+      },
     });
   } catch (err) {
     next(err);
@@ -74,7 +102,6 @@ export const createProduct = async (req: AuthenticatedRequest, res: Response, ne
 
     const data = req.body as CreateProductInput;
 
-    // Check unique barcode + SKU within this store
     const existing = await prisma.product.findFirst({
       where: {
         storeId,
@@ -146,6 +173,46 @@ export const updateProduct = async (req: AuthenticatedRequest, res: Response, ne
   }
 };
 
+export const renameCategory = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const storeId = req.storeId;
+    if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
+
+    const { fromCategory, toCategory } = req.body as RenameCategoryInput;
+    if (fromCategory === toCategory) {
+      res.json({ success: true, data: { updatedCount: 0 } });
+      return;
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const updated = await tx.product.updateMany({
+        where: { storeId, category: fromCategory },
+        data: { category: toCategory },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          storeId,
+          userId: req.user?.id,
+          action: 'CATEGORY_RENAMED',
+          entityType: 'Product',
+          payloadJson: JSON.stringify({ fromCategory, toCategory, count: updated.count }),
+        },
+      });
+
+      return updated.count;
+    });
+
+    res.json({
+      success: true,
+      message: `Updated ${result} product(s) from "${fromCategory}" to "${toCategory}".`,
+      data: { updatedCount: result },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const adjustStock = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
@@ -194,7 +261,6 @@ export const bulkImportProducts = async (req: AuthenticatedRequest, res: Respons
 
     const { products } = req.body as BulkImportInput;
 
-    // Fetch existing barcodes & SKUs in this store to avoid collisions
     const existing = await prisma.product.findMany({
       where: { storeId },
       select: { sku: true, barcode: true },

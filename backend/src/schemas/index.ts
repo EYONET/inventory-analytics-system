@@ -106,6 +106,11 @@ export const bulkImportSchema = z.object({
   products: z.array(bulkProductItemSchema).min(1, 'At least one product is required').max(500, 'Max 500 products per batch'),
 });
 
+export const renameCategorySchema = z.object({
+  fromCategory: z.string().trim().min(1, 'Source category is required').max(100),
+  toCategory: z.string().trim().min(1, 'Target category is required').max(100),
+});
+
 // ─── Orders / Checkout ───────────────────────────────────────────────────────
 
 export const checkoutItemSchema = z.object({
@@ -211,6 +216,7 @@ export type CreateProductInput = z.infer<typeof createProductSchema>;
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type AdjustStockInput = z.infer<typeof adjustStockSchema>;
 export type BulkImportInput = z.infer<typeof bulkImportSchema>;
+export type RenameCategoryInput = z.infer<typeof renameCategorySchema>;
 export type CheckoutInput = z.infer<typeof checkoutSchema>;
 export type VoidOrderInput = z.infer<typeof voidOrderSchema>;
 export type CreateStaffInput = z.infer<typeof createStaffSchema>;

@@ -87,6 +87,11 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-12-08:** Completed **Modules 2C, 2E, 4B (Extras), and 4D (Extras)**:
+  - **Module 2C (`product.controller.ts`, `product.routes.ts`)**: Added `PATCH /api/products/:id` partial update alias, cursor-based pagination (`cursor`, `limit`, `nextCursor`, `hasMore`), `stockStatus` filtering (`LOW`/`OUT`), and atomic `POST /api/products/categories/rename` with `AuditLog`.
+  - **Module 2E (`analytics.controller.ts`)**: Added custom `?from=&to=` date range support across `getDashboardKPIs`, `getSalesTrends`, `getTopProducts`, and `getStaffPerformance` (refactored to single-query `groupBy`), plus custom date inputs on `AdminDashboardPage.tsx`.
+  - **Module 4B Extras (`ProductMasterPage.tsx`)**: Added stock status filter pills (`All`, `Low Stock`, `Out of Stock`, `Inactive`), inline click-to-edit low-stock thresholds, and **Category Manager** modal (rename or merge categories into `General`).
+  - **Module 4D (`ReceiptsPage.tsx`, `api.ts`)**: Added `requestRaw` / `getOrdersPaginated` metadata support, full filter toolbar (Date From/To, Cashier, Payment Method, Status), payment method badges, filtered totals banner, and pagination controls (`Prev`/`Next`).
 * **2026-12-04:** Completed **Module 2B: Auth Hardening & Session Security**:
   - Implemented short-lived access tokens (`15m`) + rotating refresh tokens (`7d`) with unique `jti` claims (`jwt.ts`, `POST /api/auth/refresh`).
   - Added server-side JWT revocation store (`authSecurity.ts`) and `POST /api/auth/logout` endpoint blacklisting access & refresh tokens immediately upon sign-out.

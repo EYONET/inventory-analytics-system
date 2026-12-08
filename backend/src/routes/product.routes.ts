@@ -4,6 +4,7 @@ import {
   getProductByBarcode,
   createProduct,
   updateProduct,
+  renameCategory,
   adjustStock,
   bulkImportProducts,
   deleteProduct,
@@ -15,6 +16,7 @@ import {
   updateProductSchema,
   adjustStockSchema,
   bulkImportSchema,
+  renameCategorySchema,
 } from '../schemas';
 
 const router = Router();
@@ -22,7 +24,7 @@ const router = Router();
 // All product routes require valid auth + store tenant context
 router.use(authenticate, requireTenant);
 
-// GET  /api/products             — accessible by all roles
+// GET  /api/products             — supports optional cursor, limit, category, search, stockStatus
 // GET  /api/products/barcode/:b  — fast barcode/SKU lookup
 router.get('/', getProducts);
 router.get('/barcode/:barcode', getProductByBarcode);
@@ -40,7 +42,19 @@ router.post(
   validate(bulkImportSchema),
   bulkImportProducts,
 );
+router.post(
+  '/categories/rename',
+  requireRole(['STORE_ADMIN', 'SUPER_ADMIN']),
+  validate(renameCategorySchema),
+  renameCategory,
+);
 router.put(
+  '/:id',
+  requireRole(['STORE_ADMIN', 'SUPER_ADMIN']),
+  validate(updateProductSchema),
+  updateProduct,
+);
+router.patch(
   '/:id',
   requireRole(['STORE_ADMIN', 'SUPER_ADMIN']),
   validate(updateProductSchema),

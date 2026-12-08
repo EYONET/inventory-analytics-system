@@ -63,7 +63,7 @@ async function attemptTokenRefresh(): Promise<string | null> {
   return inflightRefresh;
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}, isRetry = false): Promise<T> {
+async function requestRaw<T>(endpoint: string, options: RequestInit = {}, isRetry = false): Promise<{ data: T; meta?: any }> {
   const token = getAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -88,7 +88,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}, isRetry =
   if (response.status === 401 && !isRetry && !isAuthEndpoint && getRefreshToken()) {
     const newToken = await attemptTokenRefresh();
     if (newToken) {
-      return request<T>(endpoint, options, true);
+      return requestRaw<T>(endpoint, options, true);
     }
   }
 
@@ -102,7 +102,12 @@ async function request<T>(endpoint: string, options: RequestInit = {}, isRetry =
     throw new Error(errorMsg);
   }
 
-  return json.data;
+  return { data: json.data as T, meta: json.meta };
+}
+
+async function request<T>(endpoint: string, options: RequestInit = {}, isRetry = false): Promise<T> {
+  const res = await requestRaw<T>(endpoint, options, isRetry);
+  return res.data;
 }
 
 export const api = {
@@ -134,13 +139,29 @@ export const api = {
   getMe: () => request<any>('/auth/me'),
 
   // Products
-  getProducts: (params?: { category?: string; search?: string; activeOnly?: boolean }) => {
+  getProducts: (params?: {
+    category?: string;
+    search?: string;
+    activeOnly?: boolean;
+    stockStatus?: 'LOW' | 'OUT';
+    cursor?: string;
+    limit?: number;
+  }) => {
     const query = new URLSearchParams();
     if (params?.category) query.append('category', params.category);
     if (params?.search) query.append('search', params.search);
     if (params?.activeOnly !== undefined) query.append('activeOnly', String(params.activeOnly));
+    if (params?.stockStatus) query.append('stockStatus', params.stockStatus);
+    if (params?.cursor) query.append('cursor', params.cursor);
+    if (params?.limit) query.append('limit', String(params.limit));
     return request<any[]>(`/products?${query.toString()}`);
   },
+
+  renameCategory: (fromCategory: string, toCategory: string) =>
+    request<{ updatedCount: number }>('/products/categories/rename', {
+      method: 'POST',
+      body: JSON.stringify({ fromCategory, toCategory }),
+    }),
 
   getProductByBarcode: (barcode: string) =>
     request<any>(`/products/barcode/${encodeURIComponent(barcode)}`),
@@ -205,6 +226,30 @@ export const api = {
     return request<any[]>(`/orders?${query.toString()}`);
   },
 
+  getOrdersPaginated: (params?: {
+    receipt?: string;
+    search?: string;
+    status?: string;
+    cashierId?: string;
+    paymentMethod?: string;
+    from?: string;
+    to?: string;
+    limit?: number;
+    page?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.receipt) query.append('receipt', params.receipt);
+    if (params?.search) query.append('search', params.search);
+    if (params?.status) query.append('status', params.status);
+    if (params?.cashierId) query.append('cashierId', params.cashierId);
+    if (params?.paymentMethod) query.append('paymentMethod', params.paymentMethod);
+    if (params?.from) query.append('from', params.from);
+    if (params?.to) query.append('to', params.to);
+    if (params?.limit) query.append('limit', String(params.limit));
+    if (params?.page) query.append('page', String(params.page));
+    return requestRaw<any[]>(`/orders?${query.toString()}`);
+  },
+
   getOrderReceipt: (id: string) =>
     request<any>(`/orders/${id}/receipt`),
 
@@ -215,12 +260,34 @@ export const api = {
     }),
 
   // Analytics (Store Admin)
-  getDashboardKPIs: (days = 1) => request<any>(`/analytics/dashboard?days=${days}`),
-  getSalesTrends: (days = 7) => request<any[]>(`/analytics/trends?days=${days}`),
-  getTopProducts: (days = 30, limit = 10) => request<any[]>(`/analytics/top-products?days=${days}&limit=${limit}`),
+  getDashboardKPIs: (days = 1, range?: { from?: string; to?: string }) => {
+    const query = new URLSearchParams({ days: String(days) });
+    if (range?.from) query.append('from', range.from);
+    if (range?.to) query.append('to', range.to);
+    return request<any>(`/analytics/dashboard?${query.toString()}`);
+  },
+  getSalesTrends: (days = 7, range?: { from?: string; to?: string }) => {
+    const query = new URLSearchParams({ days: String(days) });
+    if (range?.from) query.append('from', range.from);
+    if (range?.to) query.append('to', range.to);
+    return request<any[]>(`/analytics/trends?${query.toString()}`);
+  },
+  getTopProducts: (days = 30, limit = 10, range?: { from?: string; to?: string }) => {
+    const query = new URLSearchParams({ days: String(days), limit: String(limit) });
+    if (range?.from) query.append('from', range.from);
+    if (range?.to) query.append('to', range.to);
+    return request<any[]>(`/analytics/top-products?${query.toString()}`);
+  },
   getLowStockItems: () => request<any[]>('/analytics/low-stock'),
   getDeadStockItems: (days = 30) => request<any[]>(`/analytics/dead-stock?days=${days}`),
-  getStaffPerformance: () => request<any[]>('/analytics/staff'),
+  getStaffPerformance: (range?: { from?: string; to?: string; days?: number }) => {
+    const query = new URLSearchParams();
+    if (range?.from) query.append('from', range.from);
+    if (range?.to) query.append('to', range.to);
+    if (range?.days) query.append('days', String(range.days));
+    const qs = query.toString();
+    return request<any[]>(`/analytics/staff${qs ? `?${qs}` : ''}`);
+  },
 
   // Staff Management (Store Admin)
   getStaff: () => request<any[]>('/staff'),

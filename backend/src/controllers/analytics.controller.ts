@@ -3,31 +3,69 @@ import prisma from '../config/prisma';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { AppError } from '../utils/AppError';
 
+interface DateRangeResult {
+  startDate: Date;
+  endDate: Date;
+  daysSpan: number;
+}
+
+const resolveDateRange = (
+  query: Record<string, any>,
+  defaultDays: number,
+): DateRangeResult => {
+  const fromParam = typeof query.from === 'string' && query.from.trim() ? query.from.trim() : null;
+  const toParam = typeof query.to === 'string' && query.to.trim() ? query.to.trim() : null;
+
+  if (fromParam || toParam) {
+    const startDate = fromParam ? new Date(fromParam) : new Date();
+    if (!fromParam) startDate.setDate(startDate.getDate() - defaultDays);
+    if (isNaN(startDate.getTime())) {
+      throw new AppError('Invalid "from" date parameter', 400, 'INVALID_DATE_RANGE');
+    }
+    startDate.setHours(0, 0, 0, 0);
+
+    const endDate = toParam ? new Date(toParam) : new Date();
+    if (isNaN(endDate.getTime())) {
+      throw new AppError('Invalid "to" date parameter', 400, 'INVALID_DATE_RANGE');
+    }
+    endDate.setHours(23, 59, 59, 999);
+
+    if (startDate > endDate) {
+      throw new AppError('"from" date must be earlier than or equal to "to" date', 400, 'INVALID_DATE_RANGE');
+    }
+
+    const diffMs = endDate.getTime() - startDate.getTime();
+    const daysSpan = Math.min(365, Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24))));
+    return { startDate, endDate, daysSpan };
+  }
+
+  const days = Math.min(365, Math.max(1, parseInt((query.days as string) || String(defaultDays), 10) || defaultDays));
+  const endDate = new Date();
+  endDate.setHours(23, 59, 59, 999);
+
+  const startDate = new Date();
+  if (days > 1) {
+    startDate.setDate(startDate.getDate() - (days - 1));
+  }
+  startDate.setHours(0, 0, 0, 0);
+
+  return { startDate, endDate, daysSpan: days };
+};
+
 export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const storeId = req.storeId;
     if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    const days = parseInt((req.query.days as string) || '1', 10);
-    const startDate = new Date();
-    if (days === 1) {
-      // Today (00:00:00 local/UTC)
-      startDate.setHours(0, 0, 0, 0);
-    } else {
-      startDate.setDate(startDate.getDate() - days);
-      startDate.setHours(0, 0, 0, 0);
-    }
+    const { startDate, endDate, daysSpan } = resolveDateRange(req.query, 1);
 
-    // Fetch completed orders within range
     const orders = await prisma.salesOrder.findMany({
       where: {
         storeId,
         status: 'COMPLETED',
-        createdAt: { gte: startDate },
+        createdAt: { gte: startDate, lte: endDate },
       },
-      include: {
-        items: true,
-      },
+      include: { items: true },
     });
 
     let todayGrossSales = 0;
@@ -47,7 +85,6 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response,
     const averageOrderValue = todayOrdersCount > 0 ? todayGrossSales / todayOrdersCount : 0;
     const profitMargin = todayGrossSales > 0 ? (todayNetProfit / todayGrossSales) * 100 : 0;
 
-    // Count low stock items
     const allActiveProducts = await prisma.product.findMany({
       where: { storeId, isActive: true },
       select: { id: true, currentStock: true, lowStockThreshold: true },
@@ -55,7 +92,6 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response,
 
     const lowStockCount = allActiveProducts.filter((p) => p.currentStock <= p.lowStockThreshold).length;
 
-    // Calculate dead stock count (items with 0 sales in last 30 days)
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
@@ -86,7 +122,9 @@ export const getDashboardKPIs = async (req: AuthenticatedRequest, res: Response,
         averageOrderValue: Math.round(averageOrderValue * 100) / 100,
         lowStockCount,
         deadStockCount,
-        periodDays: days,
+        periodDays: daysSpan,
+        from: startDate.toISOString(),
+        to: endDate.toISOString(),
       },
     });
   } catch (err) {
@@ -99,27 +137,23 @@ export const getSalesTrends = async (req: AuthenticatedRequest, res: Response, n
     const storeId = req.storeId;
     if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    const days = parseInt((req.query.days as string) || '7', 10);
-    const startDate = new Date();
-    startDate.setDate(startDate.getDate() - days);
-    startDate.setHours(0, 0, 0, 0);
+    const { startDate, endDate, daysSpan } = resolveDateRange(req.query, 7);
 
     const orders = await prisma.salesOrder.findMany({
       where: {
         storeId,
         status: 'COMPLETED',
-        createdAt: { gte: startDate },
+        createdAt: { gte: startDate, lte: endDate },
       },
       include: { items: true },
       orderBy: { createdAt: 'asc' },
     });
 
-    // Group by Date (YYYY-MM-DD)
     const trendMap: Record<string, { date: string; revenue: number; cogs: number; profit: number; orders: number }> = {};
 
-    for (let i = 0; i < days; i++) {
-      const d = new Date();
-      d.setDate(d.getDate() - (days - 1 - i));
+    for (let i = 0; i < daysSpan; i++) {
+      const d = new Date(startDate);
+      d.setDate(startDate.getDate() + i);
       const key = d.toISOString().slice(0, 10);
       trendMap[key] = { date: key, revenue: 0, cogs: 0, profit: 0, orders: 0 };
     }
@@ -138,8 +172,7 @@ export const getSalesTrends = async (req: AuthenticatedRequest, res: Response, n
       }
     }
 
-    const timeline = Object.values(trendMap);
-    res.json({ success: true, data: timeline });
+    res.json({ success: true, data: Object.values(trendMap) });
   } catch (err) {
     next(err);
   }
@@ -150,20 +183,16 @@ export const getTopProducts = async (req: AuthenticatedRequest, res: Response, n
     const storeId = req.storeId;
     if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    const days = parseInt((req.query.days as string) || '30', 10);
+    const { startDate, endDate } = resolveDateRange(req.query, 30);
     const limit = Math.min(parseInt((req.query.limit as string) || '10', 10), 50);
 
-    const startDate = new Date();
-    startDate.setDate(startDate.getDate() - days);
-
-    // Group items sold within time period
     const saleItems = await prisma.saleItem.groupBy({
       by: ['productId', 'productName'],
       where: {
         order: {
           storeId,
           status: 'COMPLETED',
-          createdAt: { gte: startDate },
+          createdAt: { gte: startDate, lte: endDate },
         },
       },
       _sum: {
@@ -250,34 +279,48 @@ export const getStaffPerformance = async (req: AuthenticatedRequest, res: Respon
     const storeId = req.storeId;
     if (!storeId) throw new AppError('Store tenant context missing', 400, 'NO_TENANT');
 
-    const staffMembers = await prisma.user.findMany({
-      where: { storeId },
-      select: { id: true, name: true, email: true, role: true },
-    });
+    const hasDateFilter = Boolean(req.query.from || req.query.to || req.query.days);
+    const range = hasDateFilter ? resolveDateRange(req.query, 30) : null;
 
-    const staffStats = await Promise.all(
-      staffMembers.map(async (member) => {
-        const orders = await prisma.salesOrder.findMany({
-          where: {
-            storeId,
-            cashierId: member.id,
-            status: 'COMPLETED',
-          },
-          select: { grandTotal: true },
-        });
+    const [staffMembers, groupedSales] = await Promise.all([
+      prisma.user.findMany({
+        where: { storeId },
+        select: { id: true, name: true, email: true, role: true },
+      }),
+      prisma.salesOrder.groupBy({
+        by: ['cashierId'],
+        where: {
+          storeId,
+          status: 'COMPLETED',
+          ...(range ? { createdAt: { gte: range.startDate, lte: range.endDate } } : {}),
+        },
+        _sum: { grandTotal: true },
+        _count: { id: true },
+      }),
+    ]);
 
-        const totalRevenue = orders.reduce((sum, o) => sum + o.grandTotal, 0);
-        return {
-          id: member.id,
-          name: member.name,
-          email: member.email,
-          role: member.role,
-          ordersCount: orders.length,
-          totalRevenue,
-          averageTicket: orders.length > 0 ? totalRevenue / orders.length : 0,
-        };
-      })
+    const statsMap = new Map(
+      groupedSales.map((row) => [
+        row.cashierId,
+        {
+          ordersCount: row._count.id,
+          totalRevenue: row._sum.grandTotal || 0,
+        },
+      ]),
     );
+
+    const staffStats = staffMembers.map((member) => {
+      const stats = statsMap.get(member.id) || { ordersCount: 0, totalRevenue: 0 };
+      return {
+        id: member.id,
+        name: member.name,
+        email: member.email,
+        role: member.role,
+        ordersCount: stats.ordersCount,
+        totalRevenue: stats.totalRevenue,
+        averageTicket: stats.ordersCount > 0 ? stats.totalRevenue / stats.ordersCount : 0,
+      };
+    });
 
     res.json({ success: true, data: staffStats });
   } catch (err) {

@@ -23,6 +23,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   Loader2,
+  FolderCog,
 } from 'lucide-react';
 
 export const ProductMasterPage: React.FC = () => {
@@ -32,6 +33,7 @@ export const ProductMasterPage: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW' | 'OUT' | 'INACTIVE'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showCostPrice, setShowCostPrice] = useState<boolean>(true);
   const [isLoading, setIsLoading] = useState(true);
@@ -39,6 +41,10 @@ export const ProductMasterPage: React.FC = () => {
   // Modal States
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isCsvImportOpen, setIsCsvImportOpen] = useState(false);
+  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+  const [editingCategoryName, setEditingCategoryName] = useState<string | null>(null);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [isRenamingCategory, setIsRenamingCategory] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
 
@@ -260,15 +266,50 @@ export const ProductMasterPage: React.FC = () => {
     setFormError(null);
   };
 
+  const handleRenameCategory = async (fromCategory: string, toCategory: string) => {
+    const trimmed = toCategory.trim();
+    if (!trimmed || trimmed === fromCategory) {
+      setEditingCategoryName(null);
+      return;
+    }
+    setIsRenamingCategory(true);
+    try {
+      await api.renameCategory(fromCategory, trimmed);
+      showToast('success', `Category "${fromCategory}" moved to "${trimmed}".`);
+      setEditingCategoryName(null);
+      if (selectedCategory === fromCategory) setSelectedCategory(trimmed);
+      loadProducts();
+    } catch (err: any) {
+      showToast('error', err.message || 'Category update failed');
+    } finally {
+      setIsRenamingCategory(false);
+    }
+  };
+
   const filtered = products.filter((p) => {
     const matchesCat = selectedCategory === 'All' || p.category === selectedCategory;
+    const matchesStock =
+      stockFilter === 'ALL'
+        ? true
+        : stockFilter === 'LOW'
+        ? p.isActive && p.currentStock > 0 && p.currentStock <= p.lowStockThreshold
+        : stockFilter === 'OUT'
+        ? p.isActive && p.currentStock <= 0
+        : !p.isActive;
     const matchesSearch =
       searchQuery.trim() === '' ||
       p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.sku.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.barcode.includes(searchQuery);
-    return matchesCat && matchesSearch;
+    return matchesCat && matchesStock && matchesSearch;
   });
+
+  const categoryCounts = categories
+    .filter((c) => c !== 'All')
+    .map((c) => ({
+      name: c,
+      count: products.filter((p) => p.category === c).length,
+    }));
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6 animate-in fade-in duration-150">
@@ -313,6 +354,18 @@ export const ProductMasterPage: React.FC = () => {
             <span className="hidden sm:inline">Export CSV</span>
           </button>
 
+          {/* Manage Categories */}
+          <button
+            onClick={() => {
+              setEditingCategoryName(null);
+              setIsCategoryModalOpen(true);
+            }}
+            className="flex items-center space-x-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-300 rounded-xl border border-slate-700 transition-colors"
+          >
+            <FolderCog className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Categories</span>
+          </button>
+
           {/* Bulk CSV Import */}
           <button
             onClick={() => setIsCsvImportOpen(true)}
@@ -346,19 +399,42 @@ export const ProductMasterPage: React.FC = () => {
       </div>
 
       {/* Filters & Search Bar */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-900 p-3.5 rounded-2xl border border-slate-800">
-        <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search products, SKU, barcode..."
-            className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-9 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500 placeholder-slate-500"
-          />
+      <div className="bg-slate-900 p-3.5 rounded-2xl border border-slate-800 space-y-3">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search products, SKU, barcode..."
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-9 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500 placeholder-slate-500"
+            />
+          </div>
+
+          <div className="flex items-center space-x-1.5 bg-slate-950 border border-slate-800 rounded-xl p-1 text-xs">
+            {[
+              { id: 'ALL', label: 'All Stock' },
+              { id: 'LOW', label: 'Low Stock' },
+              { id: 'OUT', label: 'Out of Stock' },
+              { id: 'INACTIVE', label: 'Inactive' },
+            ].map((sf) => (
+              <button
+                key={sf.id}
+                onClick={() => setStockFilter(sf.id as any)}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+                  stockFilter === sf.id
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {sf.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex items-center space-x-2 overflow-x-auto w-full sm:w-auto no-scrollbar">
+        <div className="flex items-center space-x-2 overflow-x-auto w-full no-scrollbar">
           {categories.map((cat) => (
             <button
               key={cat}
@@ -485,7 +561,7 @@ export const ProductMasterPage: React.FC = () => {
                         </td>
                       )}
 
-                      {/* Current Stock with badge */}
+                      {/* Current Stock with inline threshold edit */}
                       <td className="py-3 px-4 text-center">
                         <div className="flex items-center justify-center space-x-2 font-mono">
                           <span
@@ -499,7 +575,44 @@ export const ProductMasterPage: React.FC = () => {
                           >
                             {prod.currentStock} in stock
                           </span>
-                          <span className="text-[10px] text-slate-500">(min {prod.lowStockThreshold})</span>
+
+                          {inlineEdit?.id === prod.id && inlineEdit.field === 'threshold' ? (
+                            <div className="flex items-center space-x-1">
+                              <input
+                                type="number"
+                                min="1"
+                                autoFocus
+                                value={inlineEdit.value}
+                                onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSaveInline();
+                                  if (e.key === 'Escape') setInlineEdit(null);
+                                }}
+                                className="w-14 bg-slate-950 border border-emerald-500 rounded px-1 py-0.5 text-[11px] text-center font-mono text-white focus:outline-none"
+                              />
+                              <button
+                                onClick={handleSaveInline}
+                                disabled={isSavingInline}
+                                className="p-0.5 bg-emerald-600 text-white rounded"
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() =>
+                                setInlineEdit({
+                                  id: prod.id,
+                                  field: 'threshold',
+                                  value: prod.lowStockThreshold.toString(),
+                                })
+                              }
+                              title="Click to edit low-stock threshold"
+                              className="text-[10px] text-slate-400 hover:text-emerald-400 hover:underline decoration-dashed"
+                            >
+                              (min {prod.lowStockThreshold})
+                            </button>
+                          )}
                         </div>
                       </td>
 
@@ -559,6 +672,102 @@ export const ProductMasterPage: React.FC = () => {
           loadProducts();
         }}
       />
+
+      {/* Category Manager Modal */}
+      {isCategoryModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center space-x-2">
+                <FolderCog className="w-5 h-5 text-emerald-400" />
+                <h3 className="font-bold text-base text-white">Category Manager</h3>
+              </div>
+              <button
+                onClick={() => setIsCategoryModalOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-400">
+              Rename a category across all matching products or merge it into General.
+            </p>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              {categoryCounts.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-6">No categories found yet.</p>
+              ) : (
+                categoryCounts.map((cat) => (
+                  <div
+                    key={cat.name}
+                    className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex items-center justify-between gap-2"
+                  >
+                    {editingCategoryName === cat.name ? (
+                      <div className="flex items-center space-x-2 flex-1">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={newCategoryName}
+                          onChange={(e) => setNewCategoryName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleRenameCategory(cat.name, newCategoryName);
+                            if (e.key === 'Escape') setEditingCategoryName(null);
+                          }}
+                          className="flex-1 bg-slate-900 border border-emerald-500 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none"
+                        />
+                        <button
+                          disabled={isRenamingCategory}
+                          onClick={() => handleRenameCategory(cat.name, newCategoryName)}
+                          className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-xs font-bold"
+                        >
+                          Save
+                        </button>
+                        <button
+                          onClick={() => setEditingCategoryName(null)}
+                          className="px-2 py-1 bg-slate-800 text-slate-300 rounded-lg text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          <span className="font-semibold text-xs text-white">{cat.name}</span>
+                          <span className="ml-2 text-[11px] font-mono text-slate-400">
+                            ({cat.count} products)
+                          </span>
+                        </div>
+                        <div className="flex items-center space-x-1.5">
+                          <button
+                            onClick={() => {
+                              setEditingCategoryName(cat.name);
+                              setNewCategoryName(cat.name);
+                            }}
+                            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold"
+                          >
+                            Rename
+                          </button>
+                          {cat.name !== 'General' && (
+                            <button
+                              disabled={isRenamingCategory}
+                              onClick={() => handleRenameCategory(cat.name, 'General')}
+                              title="Move all items to General"
+                              className="px-2.5 py-1 bg-rose-950/60 hover:bg-rose-900 border border-rose-800/70 text-rose-300 rounded-lg text-xs font-semibold"
+                            >
+                              Move to General
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create Product Modal */}
       {isCreateOpen && (
