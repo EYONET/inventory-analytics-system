@@ -87,6 +87,11 @@
 ---
 
 ## 4. Changelog & Activity Log
+* **2026-12-04:** Completed **Module 2B: Auth Hardening & Session Security**:
+  - Implemented short-lived access tokens (`15m`) + rotating refresh tokens (`7d`) with unique `jti` claims (`jwt.ts`, `POST /api/auth/refresh`).
+  - Added server-side JWT revocation store (`authSecurity.ts`) and `POST /api/auth/logout` endpoint blacklisting access & refresh tokens immediately upon sign-out.
+  - Added per-account failed-login lockout tracker (5 failed attempts -> 15-minute lock, HTTP `423`, logged to `AuditLog` as `AUTH_ACCOUNT_LOCKED`).
+  - Wired transparent silent token refresh on `401` inside `frontend/src/services/api.ts`, server-side logout revocation in `AuthContext.tsx`, and an interactive Change Password modal inside `Navbar.tsx`.
 * **2026-12-04:** Completed **Modules 4F, 3C, and 3D**:
   - **Module 4F (`PrintableQrPage.tsx`, `index.css`)**: Replaced external QR image API with 100% offline in-browser `qrcode` Data URL rendering, added search & category filtering, per-item sticker copy counts, field toggles (Store, Price, SKU), and A4 3x8 Grid vs. 58mm Thermal Label Roll print layouts.
   - **Module 3C (`ThermalReceiptModal.tsx`, `PosPage.tsx`, `index.css`)**: Added 80mm/58mm thermal paper width switcher (with matching `@media print` sizing), Amharic/English (`አማ/EN`) bilingual receipt toggle, line-item discount breakdown, offline-queued receipt indicator, and 1-click **Reprint Last Receipt** button persisted across refreshes.

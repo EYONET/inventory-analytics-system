@@ -1,6 +1,14 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { User, Store } from '../types';
-import { api, getAuthToken, setAuthToken, removeAuthToken } from '../services/api';
+import {
+  api,
+  getAuthToken,
+  getRefreshToken,
+  setAuthToken,
+  setRefreshToken,
+  removeAuthToken,
+  removeRefreshToken,
+} from '../services/api';
 
 interface AuthContextType {
   user: User | null;
@@ -20,9 +28,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [store, setStore] = useState<Store | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  const fetchCurrentUser = async () => {
+  const clearLocalSession = useCallback(() => {
+    removeAuthToken();
+    removeRefreshToken();
+    setUser(null);
+    setStore(null);
+  }, []);
+
+  const fetchCurrentUser = useCallback(async () => {
     const token = getAuthToken();
-    if (!token) {
+    const refreshToken = getRefreshToken();
+    if (!token && !refreshToken) {
       setIsLoading(false);
       return;
     }
@@ -35,23 +51,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (err) {
       console.error('Failed to load user session:', err);
-      removeAuthToken();
-      setUser(null);
-      setStore(null);
+      clearLocalSession();
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [clearLocalSession]);
 
   useEffect(() => {
     fetchCurrentUser();
-  }, []);
+  }, [fetchCurrentUser]);
+
+  // Automatically log out if refresh token expires/revoked mid-session
+  useEffect(() => {
+    const handleExpired = () => {
+      clearLocalSession();
+    };
+    window.addEventListener('auth:expired', handleExpired);
+    return () => window.removeEventListener('auth:expired', handleExpired);
+  }, [clearLocalSession]);
 
   const login = async (credentials: { email: string; password: string }) => {
     setIsLoading(true);
     try {
-      const { token, user: userData } = await api.login(credentials);
+      const { token, refreshToken, user: userData } = await api.login(credentials);
       setAuthToken(token);
+      if (refreshToken) setRefreshToken(refreshToken);
       setUser(userData);
       if (userData.store) {
         setStore(userData.store);
@@ -64,8 +88,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const registerStore = async (data: any) => {
     setIsLoading(true);
     try {
-      const { token, user: userData, store: storeData } = await api.registerStore(data);
+      const { token, refreshToken, user: userData, store: storeData } =
+        await api.registerStore(data);
       setAuthToken(token);
+      if (refreshToken) setRefreshToken(refreshToken);
       setUser(userData);
       setStore(storeData);
     } finally {
@@ -74,9 +100,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
-    removeAuthToken();
-    setUser(null);
-    setStore(null);
+    const rt = getRefreshToken();
+    const hasAccess = !!getAuthToken();
+    if (hasAccess || rt) {
+      api.logout(rt).catch(() => {});
+    }
+    clearLocalSession();
   };
 
   const refreshUser = async () => {
@@ -104,8 +133,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 export const useAuth = (): AuthContextType => {
   const context = useContext(AuthContext);
   if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
+    throw new Error('useAuth must be used within a CartProvider');
   }
   return context;
 };
-

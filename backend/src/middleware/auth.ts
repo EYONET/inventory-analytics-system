@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import { verifyToken, TokenPayload } from '../utils/jwt';
+import { verifyAccessToken, TokenPayload } from '../utils/jwt';
+import { isTokenRevoked } from '../utils/authSecurity';
 
 export interface AuthenticatedRequest extends Request {
   user?: TokenPayload;
@@ -9,20 +10,33 @@ export interface AuthenticatedRequest extends Request {
 export const authenticate = (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ success: false, error: 'Authorization token missing or malformed' });
+    res.status(401).json({
+      success: false,
+      error: { code: 'UNAUTHORIZED', message: 'Authorization token missing or malformed' },
+    });
     return;
   }
 
   const token = authHeader.split(' ')[1];
   try {
-    const payload = verifyToken(token);
+    const payload = verifyAccessToken(token);
+    if (isTokenRevoked(payload.jti)) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'TOKEN_REVOKED', message: 'Session has been logged out. Please sign in again.' },
+      });
+      return;
+    }
     req.user = payload;
     if (payload.storeId) {
       req.storeId = payload.storeId;
     }
     next();
   } catch (err) {
-    res.status(401).json({ success: false, error: 'Invalid or expired token' });
+    res.status(401).json({
+      success: false,
+      error: { code: 'TOKEN_EXPIRED', message: 'Invalid or expired token' },
+    });
   }
 };
 

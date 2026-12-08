@@ -12,7 +12,58 @@ export const removeAuthToken = (): void => {
   localStorage.removeItem('token');
 };
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+export const getRefreshToken = (): string | null => {
+  return localStorage.getItem('refreshToken');
+};
+
+export const setRefreshToken = (token: string): void => {
+  localStorage.setItem('refreshToken', token);
+};
+
+export const removeRefreshToken = (): void => {
+  localStorage.removeItem('refreshToken');
+};
+
+let inflightRefresh: Promise<string | null> | null = null;
+
+async function attemptTokenRefresh(): Promise<string | null> {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return null;
+
+  if (!inflightRefresh) {
+    inflightRefresh = (async () => {
+      try {
+        const res = await fetch(`${BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken }),
+        });
+
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !json?.data?.token) {
+          removeAuthToken();
+          removeRefreshToken();
+          window.dispatchEvent(new Event('auth:expired'));
+          return null;
+        }
+
+        setAuthToken(json.data.token);
+        if (json.data.refreshToken) {
+          setRefreshToken(json.data.refreshToken);
+        }
+        return json.data.token as string;
+      } catch {
+        return null;
+      } finally {
+        inflightRefresh = null;
+      }
+    })();
+  }
+
+  return inflightRefresh;
+}
+
+async function request<T>(endpoint: string, options: RequestInit = {}, isRetry = false): Promise<T> {
   const token = getAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -27,6 +78,19 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     ...options,
     headers,
   });
+
+  // Attempt transparent access token refresh once on 401 for non-auth endpoints
+  const isAuthEndpoint =
+    endpoint.startsWith('/auth/login') ||
+    endpoint.startsWith('/auth/register-store') ||
+    endpoint.startsWith('/auth/refresh');
+
+  if (response.status === 401 && !isRetry && !isAuthEndpoint && getRefreshToken()) {
+    const newToken = await attemptTokenRefresh();
+    if (newToken) {
+      return request<T>(endpoint, options, true);
+    }
+  }
 
   const json = await response.json().catch(() => ({ success: false, error: 'Network response was not JSON' }));
 
@@ -44,13 +108,25 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 export const api = {
   // Auth
   login: (credentials: { email: string; password: string }) =>
-    request<{ token: string; user: any }>('/auth/login', {
+    request<{ token: string; refreshToken?: string; user: any }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(credentials),
     }),
 
   registerStore: (data: any) =>
-    request<{ token: string; store: any; user: any }>('/auth/register-store', {
+    request<{ token: string; refreshToken?: string; store: any; user: any }>('/auth/register-store', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  logout: (refreshToken?: string | null) =>
+    request<any>('/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+    }),
+
+  changePassword: (data: { currentPassword: string; newPassword: string; confirmPassword: string }) =>
+    request<any>('/auth/change-password', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
